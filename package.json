@@ -81,6 +81,8 @@
       "cd src",
       "tsc [--watch 'Watching for file changes']",
       "tsc --target es2021 --outdir ../tools/tmp/modern/src/",
+      "rollup -c ../tools/build-configs/rollup.lab.config.mjs",
+      "node ../tools/replaceVersionAndDate.js ../tools/tmp/or3-lab.mjs ../tools/tmp/modern/or3-lab.mjs",
       "rollup -c ../tools/build-configs/rollup.config.mjs",
       "rollup -c ../tools/build-configs/rollup.umd.config.mjs",
       "rollup -c ../tools/build-configs/rollup.modern.config.mjs",

@@ -33,8 +33,4 @@ export { Dexie, liveQuery, DEFAULT_MAX_CONNECTIONS }; // Comply with public/inde
 export { Entity };
 export { cmp };
 export { PropModification, replacePrefix, add, remove };
-import { openTable, openResident } from './resident';
-import { openPaged } from './paged';
-Object.assign(Dexie, { openTable, openResident, openPaged });
-export { openTable, openResident, openPaged };
 export default Dexie;

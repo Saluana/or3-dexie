@@ -1,24 +1,29 @@
 # OR3 Dexie
 
-Keep using `new Dexie(name)` with existing databases. This fork automatically groups compatible requests, batches range queries, accelerates dense reads even when IDs arrive out of order, and verifies bulk deletes. No configuration or data migration is needed.
-
-For a **new standalone table**, use the default import and one call. The package name below assumes you installed this fork as `dexie`.
+Install the built fork as `dexie`. Keep your imports, database name, schema versions, and calls unchanged. There is no migration or configuration step. Existing IndexedDB data remains readable by upstream Dexie.
 
 ```js
 import Dexie from 'dexie';
 
-const messages = await Dexie.openTable('messages');
-try {
-  await messages.bulkPut([{ id: 1, text: 'Hello' }, { id: 2, text: 'World' }]);
-  console.log(await messages.get(1));
-} finally {
-  await messages.close();
-}
+const db = new Dexie('chat');
+db.version(1).stores({ messages: 'id, threadId' });
+await db.messages.bulkPut([{ id: 'a', threadId: 'one', text: 'Hello' }]);
+console.log(await db.messages.get('a'));
 ```
 
-The standalone table chooses packed pages for dense numeric batches, point storage for other writes, and an in-memory copy for repeated reads. It requests strict durability, groups pending writes, and opens without replaying the entire table. It requires Web Locks, one owner and enough memory for the working set. It uses a separate database. Continue opening existing data through its original API.
+Use the same dependency name in your app. To build an installable tarball from this checkout, run the following commands in the fork directory.
 
-[Defaults and compatibility](test/or3/README.md#defaults) · [Build and test](test/or3/README.md#build-and-verify) · [Correctness findings](test/or3/BUGS.md) · [Default API measurements](test/or3/history/v6/RESULTS.md)
+```sh
+pnpm --filter dexie install --frozen-lockfile
+pnpm run build
+npm pack --ignore-scripts
+```
+
+From your application, run `bun add /path/to/dexie-4.4.7.tgz` or `npm install /path/to/dexie-4.4.7.tgz`. The registry version still points to upstream. The source checkout excludes generated bundles.
+
+The fork batches eligible range queries and dense reads, checks bulk deletes, and avoids redundant requests. Independent writes keep their own commit boundaries. Use ordinary Dexie transactions for atomic updates. The experimental packed and resident stores have different ownership and storage requirements and are confined to test builds. Their benchmark results do not apply to this package.
+
+[Compatibility and tests](test/or3/README.md#defaults) · [Optimizations](test/or3/README.md#standard-tables) · [Correctness findings](test/or3/BUGS.md)
 
 ## Upstream Dexie.js documentation
 

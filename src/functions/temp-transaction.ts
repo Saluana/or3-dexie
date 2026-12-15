@@ -15,11 +15,18 @@ interface Group {
 }
 let pending: Group | undefined;
 
+// Only the isolated lab bundle enables grouping. Even adjacent calls may
+// have an intervening raw IDB transaction or fail at commit independently.
+let labGrouping = false;
+export function enableLabGrouping() {
+  labGrouping = true;
+}
+
 function canGroup(db: Dexie, name: string, rows: number) {
   if (
     !rows ||
     rows > 4096 ||
-    db._options.groupCommit === false ||
+    (db._options as { groupCommit?: boolean }).groupCommit === false ||
     PSD.trans ||
     PSD.subscr ||
     db._vip ||
@@ -65,7 +72,7 @@ export function tempTransaction(
       tempTransaction(db, mode, storeNames, fn, rows)
     );
   } else {
-    const eligible = canGroup(db, storeNames[0], rows);
+    const eligible = labGrouping && canGroup(db, storeNames[0], rows);
     let group =
       eligible &&
       pending &&

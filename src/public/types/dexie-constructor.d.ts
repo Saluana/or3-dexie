@@ -1,5 +1,3 @@
-import type { openTable, openResident } from './resident';
-import type { openPaged } from './paged';
 import { Dexie } from './dexie';
 import { Transaction } from './transaction';
 import { ThenShortcut } from './then-shortcut';
@@ -18,8 +16,6 @@ export type ChromeTransactionDurability = 'default' | 'strict' | 'relaxed';
 export interface DexieOptions {
   addons?: Array<(db: Dexie) => void>;
   autoOpen?: boolean;
-  /** Share temporary transactions for adjacent point reads and writes. Defaults to true. */
-  groupCommit?: boolean;
   indexedDB?: { open: Function };
   IDBKeyRange?: { bound: Function; lowerBound: Function; upperBound: Function };
   allowEmptyDB?: boolean;
@@ -32,9 +28,6 @@ export interface DexieOptions {
 export interface DexieConstructor extends DexieExceptionClasses {
   new (databaseName: string, options?: DexieOptions): Dexie;
   prototype: any;
-  openTable: typeof openTable;
-  openResident: typeof openResident;
-  openPaged: typeof openPaged;
 
   addons: Array<(db: Dexie) => void>;
   version: number;

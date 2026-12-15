@@ -2,16 +2,16 @@
 // multiple occurrancies of the same module in the same app
 // (dual package hazard, https://nodejs.org/api/packages.html#dual-package-hazard)
 import _Dexie from "./dist/dexie.js";
-const DexieSymbol = Symbol.for("or3-dexie");
+const DexieSymbol = Symbol.for("Dexie");
 const Dexie = globalThis[DexieSymbol] || (globalThis[DexieSymbol] = _Dexie);
 if (_Dexie.semVer !== Dexie.semVer) {
     throw new Error(`Two different versions of Dexie loaded in the same app: ${_Dexie.semVer} and ${Dexie.semVer}`);
 }
 const { liveQuery, mergeRanges, rangesOverlap, RangeSet, cmp, Entity,
-    PropModification, replacePrefix, add, remove, openTable, openResident, openPaged,
+    PropModification, replacePrefix, add, remove,
     DexieYProvider } = Dexie;
 export { liveQuery, mergeRanges, rangesOverlap, RangeSet, cmp, Dexie, Entity,
-    PropModification, replacePrefix, add, remove, openTable, openResident, openPaged,
+    PropModification, replacePrefix, add, remove,
     DexieYProvider};
     
 export default Dexie;

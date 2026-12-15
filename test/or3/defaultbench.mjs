@@ -10,7 +10,8 @@ try {
   const chromium = active.context.browser().version();
   const results = await active.page.evaluate(async () => {
     const { default: Stock } = await import('/stock.mjs');
-    const { default: Dexie } = await import('/fork.mjs');
+    const { default: Dexie } = await import('/package.mjs');
+    const { openTable } = await import('/fork.mjs');
     const dbs = [Stock, Dexie].map((D, k) => {
       // Match the standalone table's strict durability on the two schema tables.
       const db = new D('defaults-' + k, {
@@ -20,7 +21,7 @@ try {
       return db;
     });
     const name = 'defaults';
-    let owner = await Dexie.openTable(name);
+    let owner = await openTable(name);
     const tables = [dbs[0].items, dbs[1].items, owner];
     const data = Array.from({ length: 4000 }, (_, id) => ({
       id,
@@ -69,7 +70,7 @@ try {
     await measure('Reopen and get one key', async (t, _, k) => {
       if (k === 2) {
         await owner.close();
-        owner = tables[k] = await Dexie.openTable(name);
+        owner = tables[k] = await openTable(name);
       } else {
         dbs[k].close();
         await dbs[k].open();
@@ -88,7 +89,7 @@ try {
     JSON.stringify(
       {
         chromium,
-        columns: ['Dexie 4.4.7', 'new Dexie', 'Dexie.openTable'],
+        columns: ['Dexie 4.4.7', 'new Dexie', 'Lab only: openTable'],
         results,
       },
       null,

@@ -1,3 +1,4 @@
+import { labModule } from './modules.mjs';
 import { chromium } from 'playwright-core';
 import { readFile, writeFile } from 'node:fs/promises';
 const browser = await chromium.launch({
@@ -10,13 +11,27 @@ try {
   const previous = { incremental: '34824b77', journal: 'a98ec260' }[mode];
   if (previous && !process.env.OR3_PREVIOUS)
     throw Error('Set OR3_PREVIOUS to the modern bundle from ' + previous);
+  const lab = [
+    'defaultchecks',
+    'residentchecks',
+    'pagedchecks',
+    'fastchecks',
+    'incremental',
+    'journal',
+    'bottlenecks',
+    'scale',
+    'io',
+  ].includes(mode);
   const files = {
+    '/dropin.mjs': 'dropin.mjs',
     '/stock.mjs': previous
       ? process.env.OR3_PREVIOUS
       : 'node_modules/dexie/dist/modern/dexie.mjs',
     '/journal.mjs': 'journal.mjs',
     '/incremental.mjs': 'incremental.mjs',
-    '/fork.mjs': process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
+    '/fork.mjs': lab
+      ? labModule
+      : process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
     '/bench.mjs': 'bench.mjs',
     '/checks.mjs': 'checks.mjs',
     '/io.mjs': 'io.mjs',

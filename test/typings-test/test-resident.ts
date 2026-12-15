@@ -3,7 +3,7 @@ import {
   ResidentTable,
   openPaged,
   PagedTable,
-} from '../../dist/dexie';
+} from '../../src/public/or3-lab';
 
 interface Message {
   id: number;
@@ -53,7 +53,7 @@ async function testPaged() {
   table.close();
 }
 
-import Dexie, { AutomaticTable, openTable } from '../../dist/dexie';
+import Dexie, { AutomaticTable, openTable } from '../../src/public/or3-lab';
 async function testDefaults() {
   const auto: AutomaticTable<Message> =
     await Dexie.openTable<Message>('default');

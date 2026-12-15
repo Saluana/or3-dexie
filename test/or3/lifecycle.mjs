@@ -1,5 +1,6 @@
 // Real same-origin tabs. Simulate an owner going away without an explicit
 // library close, both after a commit and inside an unfinished transaction.
+import { labModule } from './modules.mjs';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -18,7 +19,7 @@ try {
       });
     if (path === 'fork.mjs')
       return route.fulfill({
-        path: process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
+        path: labModule,
         contentType: 'text/javascript',
       });
     return route.abort();

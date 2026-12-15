@@ -131,7 +131,6 @@ export class Dexie implements IDexie {
     this._options = options = {
       // Default Options
       addons: (Dexie as any as DexieConstructor).addons, // Pick statically registered addons by default
-      groupCommit: true,
       autoOpen: true, // Don't require db.open() explicitely.
       // Default DOM dependency implementations from static prop.
       indexedDB: deps.indexedDB, // Backend IndexedDB api. Default to browser env.

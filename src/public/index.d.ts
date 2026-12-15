@@ -76,6 +76,4 @@ export { RangeSet };
 
 /** Exporting 'Dexie' as the default export.
  **/
-export * from './types/resident';
-export * from './types/paged';
 export default Dexie;

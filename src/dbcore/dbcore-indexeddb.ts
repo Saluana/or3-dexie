@@ -135,8 +135,8 @@ export function createDBCore(
     return idbRange;
   }
 
-  // Read a contiguous run of integer keys in two requests. The key-only
-  // probe and the value read share the same readonly transaction snapshot.
+  // Read a batch in two requests when the interval contains only requested
+  // records. Never fetch unrelated values. Both requests see one snapshot.
   function getDenseKeys(
     store: IDBObjectStore,
     keys: any[],
@@ -145,58 +145,78 @@ export function createDBCore(
     reject: (error: any) => void
   ): boolean {
     const n = keys.length;
-    if (
-      n < 32 ||
-      n >= 0xffffffff ||
-      !Number.isSafeInteger(keys[0]) ||
-      !Number.isSafeInteger(keys[1])
-    )
-      return false;
+    if (n < 32 || n >= 0xffffffff) return false;
     let lo = keys[0],
       hi = lo;
-    let ordered = true;
-    const step = keys[1] - lo;
-    for (let i = 1; i < n; i++) {
-      const key = keys[i];
-      if (!Number.isSafeInteger(key)) return false;
-      if (key !== keys[0] + i * step) ordered = false;
-      if (key < lo) lo = key;
-      if (key > hi) hi = key;
-      if (hi - lo >= n) return false;
-    }
-    if (hi - lo !== n - 1) return false;
-    // Reconstruct input order for shuffled dense batches. Each slot must
-    // occur exactly once. Duplicates require independently cloned values.
-    let positions: number[];
-    if (!ordered) {
-      positions = new Array(n);
+    let position: (key: IDBValidKey) => number | undefined;
+    let strings: Map<string, number>;
+    if (typeof lo === 'string') {
+      // IDs such as UUIDs are unordered and may have gaps. Bound the
+      // probe so a handful of sparse lookups cannot scan the entire store.
+      strings = new Map();
       for (let i = 0; i < n; i++) {
-        const offset = keys[i] - lo;
-        if (positions[offset] !== undefined) return false;
-        positions[offset] = i;
+        const key = keys[i];
+        if (typeof key !== 'string' || strings.has(key)) return false;
+        strings.set(key, i);
+        if (key < lo) lo = key;
+        if (key > hi) hi = key;
       }
+      position = (key) => strings.get(key as string);
+    } else {
+      if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(keys[1]))
+        return false;
+      let ordered = true;
+      const step = keys[1] - lo;
+      for (let i = 1; i < n; i++) {
+        const key = keys[i];
+        if (!Number.isSafeInteger(key)) return false;
+        if (key !== keys[0] + i * step) ordered = false;
+        if (key < lo) lo = key;
+        if (key > hi) hi = key;
+        if (hi - lo >= n) return false;
+      }
+      if (hi - lo !== n - 1) return false;
+      // Duplicates need independently cloned values.
+      let positions: number[];
+      if (!ordered) {
+        positions = new Array(n);
+        for (let i = 0; i < n; i++) {
+          const offset = keys[i] - lo;
+          if (positions[offset] !== undefined) return false;
+          positions[offset] = i;
+        }
+      }
+      position = (key: number) =>
+        !Number.isSafeInteger(key)
+          ? undefined
+          : positions
+            ? positions[key - lo]
+            : step > 0
+              ? key - lo
+              : hi - key;
     }
-    const position = (key: number) =>
-      positions ? positions[key - lo] : step > 0 ? key - lo : hi - key;
     const range = IdbKeyRange.bound(lo, hi);
     const probe = store.getAllKeys(range, n + 1);
     probe.onerror = eventRejectHandler(reject);
     probe.onsuccess = () => {
       try {
         const found = probe.result;
-        if (found.length > n || !found.every(Number.isSafeInteger)) {
-          // Interleaved fractional keys. Reconstruct the validated key list
-          // so later edits to the caller's array cannot alter the requests.
+        if (
+          found.length > n ||
+          found.some((key) => position(key) === undefined)
+        ) {
+          // Use our captured keys even if the caller mutated the input.
           let pending = n;
-          for (let i = 0; i < n; ++i) {
-            const key = lo + i;
+          const point = (key: string | number, index: number) => {
             const req = store.get(key);
             req.onerror = eventRejectHandler(reject);
             req.onsuccess = () => {
-              result[position(key)] = req.result;
+              result[index] = req.result;
               if (!--pending) resolve(result);
             };
-          }
+          };
+          if (strings) strings.forEach((index, key) => point(key, index));
+          else for (let i = 0; i < n; ++i) point(lo + i, position(lo + i));
           return;
         }
         result.fill(undefined);
@@ -206,7 +226,7 @@ export function createDBCore(
         read.onsuccess = () => {
           const values = read.result;
           for (let i = 0; i < found.length; ++i) {
-            result[position(found[i] as number)] = values[i];
+            result[position(found[i])] = values[i];
           }
           resolve(result);
         };
@@ -294,9 +314,10 @@ export function createDBCore(
         }
         const done = (event) => {
           const lastResult = event.target.result;
-          reqs.forEach(
-            (req, i) => req.error != null && (failures[i] = req.error)
-          );
+          if (numFailures)
+            reqs.forEach(
+              (req, i) => req.error != null && (failures[i] = req.error)
+            );
           resolve({
             numFailures,
             failures,

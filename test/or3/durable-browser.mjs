@@ -1,3 +1,4 @@
+import { labModule } from './modules.mjs';
 import { chromium } from 'playwright-core';
 export async function launch(profile) {
   const context = await chromium.launchPersistentContext(profile, {
@@ -18,7 +19,8 @@ export async function launch(profile) {
       });
     const files = {
       '/stock.mjs': 'node_modules/dexie/dist/modern/dexie.mjs',
-      '/fork.mjs': process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
+      '/fork.mjs': labModule,
+      '/package.mjs': process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
     };
     return files[path]
       ? route.fulfill({ path: files[path], contentType: 'text/javascript' })

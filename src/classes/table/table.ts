@@ -59,6 +59,17 @@ function orderedDeleteRange(ids: IndexableType[]) {
   return { range, ascending };
 }
 
+// Only methods that issue their native requests synchronously may
+// share a temporary transaction. Explicit transactions bypass grouping.
+function batch(
+  table: Table,
+  mode: IDBTransactionMode,
+  rows: number,
+  fn: (tx: IDBTransaction) => PromiseLike<any>
+) {
+  return table._trans(mode, fn, false, rows);
+}
+
 /** class Table
  *
  * https://dexie.org/docs/Table/Table
@@ -145,16 +156,6 @@ export class Table implements ITable<any, IndexableType> {
     }
   }
 
-  // Only methods that issue their native requests synchronously may
-  // share a temporary transaction. Explicit transactions bypass grouping.
-  private _batch(
-    mode: IDBTransactionMode,
-    rows: number,
-    fn: (tx: IDBTransaction) => PromiseLike<any>
-  ) {
-    return this._trans(mode, fn, false, rows);
-  }
-
   /** Table.get()
    *
    * https://dexie.org/docs/Table/Table.get()
@@ -168,7 +169,7 @@ export class Table implements ITable<any, IndexableType> {
     if (keyOrCrit == null)
       return rejection(new exceptions.Type(`Invalid argument to Table.get()`));
 
-    return this._batch('readonly', 1, (trans) => {
+    return batch(this, 'readonly', 1, (trans) => {
       return this.core
         .get({ trans, key: keyOrCrit })
         .then((res) => this.hook.reading.fire(res));
@@ -546,7 +547,7 @@ export class Table implements ITable<any, IndexableType> {
     if (keyPath && auto) {
       objToAdd = workaroundForUndefinedPrimKey(keyPath)(obj);
     }
-    return this._batch('readwrite', 1, (trans) =>
+    return batch(this, 'readwrite', 1, (trans) =>
       this.core.mutate({
         trans,
         type: 'put',
@@ -576,7 +577,7 @@ export class Table implements ITable<any, IndexableType> {
    *
    **/
   delete(key: IndexableType): PromiseExtended<void> {
-    return this._batch('readwrite', 1, (trans) =>
+    return batch(this, 'readwrite', 1, (trans) =>
       this.core
         .mutate({ trans, type: 'delete', keys: [key] })
         .then((res) => builtInDeletionTrigger(this, [key], res))
@@ -608,7 +609,7 @@ export class Table implements ITable<any, IndexableType> {
    * @param keys
    */
   bulkGet(keys: IndexableType[]) {
-    return this._batch('readonly', keys.length, (trans) => {
+    return batch(this, 'readonly', keys.length, (trans) => {
       return this.core
         .getMany({
           keys,
@@ -683,7 +684,7 @@ export class Table implements ITable<any, IndexableType> {
       options || (keys ? undefined : (keysOrOptions as { allKeys?: boolean }));
     const wantResults = options ? options.allKeys : undefined;
 
-    return this._batch('readwrite', objects.length, (trans) => {
+    return batch(this, 'readwrite', objects.length, (trans) => {
       const { auto, keyPath } = this.schema.primKey;
       if (keyPath && keys)
         throw new exceptions.InvalidArgument(
@@ -795,7 +796,7 @@ export class Table implements ITable<any, IndexableType> {
   bulkDelete(keys: ReadonlyArray<IndexableType>): PromiseExtended<void> {
     const numKeys = keys.length;
     const standalone = !this._tx && !PSD.trans;
-    return this._batch('readwrite', numKeys < 128 ? numKeys : 0, (trans) => {
+    return batch(this, 'readwrite', numKeys < 128 ? numKeys : 0, (trans) => {
       // An asynchronous preflight would reorder writes queued on an
       // explicit transaction. Retain per-key requests for hooks and caches.
       const cacheKey = `idb://${this.db.name}/${this.name}`;
