@@ -34,4 +34,5 @@ export { Entity };
 export { cmp };
 export { PropModification, replacePrefix, add, remove };
 export { openResident } from './resident';
+export { openPaged } from './paged';
 export default Dexie;

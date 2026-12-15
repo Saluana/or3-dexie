@@ -17,11 +17,12 @@ npm ci --prefix test/or3
 npm test --prefix test/or3
 npm run bench --prefix test/or3
 npm run bench:bottlenecks --prefix test/or3
+npm run bench:durable --prefix test/or3
 ```
 
 The isolated npm install pins stock Dexie and Playwright Core. The comparison module comes from the freshly built `dist/modern/dexie.mjs`. To exercise the compatibility module, run `OR3_MODULE=../../dist/dexie.mjs npm test --prefix test/or3`. Module paths resolve from this test directory. The runner uses fresh browser profiles with synthetic IndexedDB data and a locally intercepted origin.
 
-The targeted tests include 513 collection and transaction assertions, 76 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks and three cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
+The targeted tests include 513 collection and transaction assertions, 76 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks and three cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
 
 ## Standard tables
 
@@ -84,6 +85,33 @@ try {
 
 `getSnapshot(id)` and `snapshot()` share deeply frozen plain data. They support nested objects, arrays and cycles. Values such as Date, Map, Set, ArrayBuffer and typed arrays cause these methods to reject. Use `get`, `bulkGet` or `toArray` for mutable data. The first snapshot validates and freezes the records. Repeated reads can share the same array until a successful write. Previously returned snapshots remain unchanged and retain memory while in use. These methods and `each` are only available on the outer table.
 
+## Paged tables
+
+Use this experimental layout for dense groups of records with numeric IDs when you want point reads without loading the whole database. Import the named export from a built fork module.
+
+```js
+import { openPaged } from './dist/modern/dexie.mjs';
+
+const events = await openPaged('example');
+try {
+  const batch = Array.from({ length: 10000 }, (_, id) => ({
+    id, channel: id % 10, value: Math.sin(id)
+  }));
+  await events.bulkPut(batch);
+  await events.put({ id: 51, channel: 1, value: 0 });
+  console.log(await events.get(51));
+} finally {
+  events.close();
+}
+```
+
+- This API creates a separate `dexie-paged-v1:` IndexedDB database. Existing Dexie and resident databases stay untouched. There is no automatic migration. Use disposable data while evaluating it.
+- Supply plain records with an own enumerable `id` data property holding a nonnegative safe integer. Avoid accessors and proxies. Values must be IndexedDB-cloneable. Methods are `get`, `put`, `bulkPut`, `toArray`, `clear` and `close`. There are no secondary indexes, hooks, subscriptions, sync, cross-table transactions or individual deletes. Closing releases the connection. Await outstanding work for its outcome.
+- A put uses its own native transaction and returns its key after completion. One bulk call commits atomically and returns the final input key, or undefined for an empty array. Both request strict durability. A failed bulk call rolls back all its rows. Independent calls never share a commit.
+- A dense batch has at least 128 distinct IDs covering a gapless interval. The implementation can reorder a shuffled interval in linear time. It writes pages of 2,000 rows and merges partial edges within the same transaction. Small, sparse or duplicate-key batches use individual requests in one transaction. Duplicate keys retain the last input value.
+- Complete pages whose rows have the same ordered fields of numbers and strings use numeric columns and strings with UTF-16 offsets. Irregular records use structured cloning. Large values can exceed a browser's per-request size limit. Test the intended record sizes.
+- A point read checks the individual edit and its containing page in one read transaction. An edit wins until a subsequent dense write covers its ID. An open connection retains no table-sized JavaScript mirror. A `toArray()` call materializes the entire table and merges the edits in primary-key order.
+
 ## Benchmark history
 
 [Round one](history/v1/RESULTS.md) measured collection operations. [Round two](history/v2/RESULTS.md) added the resident engine, committed writes, controls and reopening. These are the original experimental measurements before the TypeScript port. Each directory contains the raw samples. Results depend on the browser, hardware, record shape and transaction size. They do not establish a universal speedup.
@@ -91,5 +119,7 @@ try {
 [Round three](history/v3/RESULTS.md) measures the four IndexedDB bottlenecks on the built fork. Use `npm run bench:bottlenecks` from this directory to generate `bottlenecks-10000.json`.
 
 [Round four](history/v4/RESULTS.md) compares the journal and mutable reads with the prior fork and repeats the stock comparison. The journal harness also opens the same database with each build to verify format compatibility in both directions.
+
+[Round five](history/v5/RESULTS.md) uses a persistent profile and restarts Chromium. Earlier rounds used private browser contexts. Their strict durability setting still requested a strict transaction, but those runs cannot establish persistent storage latency. Run `npm run bench:durable` from this directory for the persistent test.
 
 The original benchmark command writes fresh JSON and a local RESULTS.md alongside these scripts. It leaves the historical snapshots intact. From this directory, use `node run.mjs io`, `node run.mjs scale`, `node run.mjs readbench`, `node run.mjs writebench` or `node run.mjs bench` to repeat individual comparisons. Run `npm run report` to check the medians and regenerate the summary from the default datasets.

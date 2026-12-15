@@ -1,4 +1,9 @@
-import { openResident, ResidentTable } from '../../dist/dexie';
+import {
+  openResident,
+  ResidentTable,
+  openPaged,
+  PagedTable,
+} from '../../dist/dexie';
 
 interface Message {
   id: number;
@@ -33,4 +38,17 @@ async function testResident() {
     saved.text = 'changed';
   }
   await table.close();
+}
+
+async function testPaged() {
+  const table: PagedTable<Message> = await openPaged<Message>('pages');
+  const id: number = await table.put({ id: 1, text: 'hello' });
+  const result: Message | undefined = await table.get(id);
+  const last: number | undefined = await table.bulkPut([]);
+  // @ts-expect-error Page keys are nonnegative safe integers.
+  await table.get('1');
+  // @ts-expect-error Must supply a complete record.
+  await table.bulkPut([{ id }]);
+  await table.clear();
+  table.close();
 }
