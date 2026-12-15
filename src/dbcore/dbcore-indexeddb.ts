@@ -17,7 +17,7 @@ import {
   eventRejectHandler,
   preventDefault,
 } from '../functions/event-wrappers';
-import { wrap } from '../helpers/promise';
+import { PSD, wrap } from '../helpers/promise';
 import { getMaxKey } from '../functions/quirks';
 import { getKeyExtractor } from './get-key-extractor';
 
@@ -133,6 +133,69 @@ export function createDBCore(
           ? IdbKeyRange.lowerBound(lower, !!lowerOpen) // above
           : IdbKeyRange.bound(lower, upper, !!lowerOpen, !!upperOpen);
     return idbRange;
+  }
+
+  // Read a contiguous run of integer keys in two requests. The key-only
+  // probe and the value read share the same readonly transaction snapshot.
+  function getDenseKeys(
+    store: IDBObjectStore,
+    keys: any[],
+    result: any[],
+    resolve: (result: any[]) => void,
+    reject: (error: any) => void
+  ): boolean {
+    const n = keys.length;
+    if (
+      n < 32 ||
+      n >= 0xffffffff ||
+      !Number.isSafeInteger(keys[0]) ||
+      !Number.isSafeInteger(keys[1])
+    )
+      return false;
+    const start = keys[0];
+    const step = keys[1] - start;
+    if (Math.abs(step) !== 1) return false;
+    for (let i = 2; i < n; ++i) {
+      if (!Number.isSafeInteger(keys[i]) || keys[i] !== start + i * step)
+        return false;
+    }
+    const end = keys[n - 1];
+    const range = IdbKeyRange.bound(Math.min(start, end), Math.max(start, end));
+    const probe = store.getAllKeys(range, n + 1);
+    probe.onerror = eventRejectHandler(reject);
+    probe.onsuccess = () => {
+      try {
+        const found = probe.result;
+        if (found.length > n || !found.every(Number.isSafeInteger)) {
+          // Interleaved fractional keys. Reconstruct the validated key list
+          // so later edits to the caller's array cannot alter the requests.
+          let pending = n;
+          for (let i = 0; i < n; ++i) {
+            const req = store.get(start + i * step);
+            req.onerror = eventRejectHandler(reject);
+            req.onsuccess = () => {
+              result[i] = req.result;
+              if (!--pending) resolve(result);
+            };
+          }
+          return;
+        }
+        result.fill(undefined);
+        if (!found.length) return resolve(result);
+        const read = store.getAll(range, n);
+        read.onerror = eventRejectHandler(reject);
+        read.onsuccess = () => {
+          const values = read.result;
+          for (let i = 0; i < found.length; ++i) {
+            result[((found[i] as number) - start) * step] = values[i];
+          }
+          resolve(result);
+        };
+      } catch (err) {
+        reject(err);
+      }
+    };
+    return true;
   }
 
   function createDbCoreTable(tableSchema: DBCoreTableSchema): DBCoreTable {
@@ -416,6 +479,14 @@ export function createDBCore(
           const store = (trans as IDBTransaction).objectStore(tableName);
           const length = keys.length;
           const result = new Array(length);
+          if (
+            hasGetAll &&
+            (trans as IDBTransaction).mode === 'readonly' &&
+            !PSD.subscr &&
+            typeof store.getAllKeys === 'function' &&
+            getDenseKeys(store, keys, result, resolve, reject)
+          )
+            return;
           let keyCount = 0;
           let callbackCount = 0;
           let valueCount = 0;

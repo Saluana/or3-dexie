@@ -49,13 +49,17 @@ export class PropModification {
     // remove (mathematical or set-wise)
     if (spec.remove !== undefined) {
       const subtrahend = spec.remove;
-      // Set-addition on array representing a set of primitive types (strings, numbers)
       if (isArray(subtrahend)) {
-        return isArray(value)
-          ? value.filter((item) => !subtrahend.includes(item)).sort()
-          : [];
+        if (!isArray(value)) return [];
+        // Set.has and Array.includes both use SameValueZero. Rebuild each
+        // time because callers can reuse and mutate the removal list.
+        if (value.length >= 32 && subtrahend.length >= 32) {
+          const excluded = new Set(subtrahend);
+          return value.filter((item) => !excluded.has(item)).sort();
+        }
+        return value.filter((item) => !subtrahend.includes(item)).sort();
       }
-      // Mathematical addition:
+      // Mathematical subtraction:
       if (typeof subtrahend === 'number') return Number(value) - subtrahend;
       if (typeof subtrahend === 'bigint') {
         try {

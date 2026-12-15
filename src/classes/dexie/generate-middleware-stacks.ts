@@ -3,7 +3,14 @@ import { createDBCore } from '../../dbcore/dbcore-indexeddb';
 import { DBCore } from '../../public/types/dbcore';
 import { DexieDOMDependencies } from '../../public/types/dexie-dom-dependencies';
 import { DexieStacks, Middleware } from '../../public/types/middleware';
-import { exceptions } from '../../errors';
+import { cacheExistingValuesMiddleware } from '../../dbcore/cache-existing-values-middleware';
+import { cacheMiddleware } from '../../live-query/cache/cache-middleware';
+import { observabilityMiddleware } from '../../live-query/observability-middleware';
+import { virtualIndexMiddleware } from '../../dbcore/virtual-index-middleware';
+import { hooksMiddleware } from '../../hooks/hooks-middleware';
+
+// Custom middleware may depend on the original request types and order.
+export const standardCores = new WeakSet<DBCore>();
 
 function createMiddlewareStack<TStack extends { stack: string }>(
   stackImpl: { stack: string },
@@ -27,6 +34,20 @@ function createMiddlewareStacks(
     createDBCore(idbdb, IDBKeyRange, tmpTrans),
     middlewares.dbcore
   );
+
+  const standard = [
+    cacheExistingValuesMiddleware,
+    cacheMiddleware,
+    observabilityMiddleware,
+    virtualIndexMiddleware,
+    hooksMiddleware,
+  ];
+  if (
+    middlewares.dbcore.length === standard.length &&
+    standard.every((mw, i) => middlewares.dbcore[i].create === mw.create)
+  ) {
+    standardCores.add(dbcore);
+  }
 
   // TODO: Create other stacks the same way as above. They might be dependant on the result
   // of creating dbcore stack.

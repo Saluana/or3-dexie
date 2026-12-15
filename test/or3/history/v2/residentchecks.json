@@ -1,0 +1,75 @@
+{
+  "chromium": "156.0.8078.79",
+  "dexie": "4.4.7",
+  "passed": 34,
+  "writes": [
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": false
+    },
+    {
+      "durability": "strict",
+      "complete": false
+    },
+    {
+      "durability": "strict",
+      "complete": false
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    },
+    {
+      "durability": "strict",
+      "complete": true
+    }
+  ]
+}

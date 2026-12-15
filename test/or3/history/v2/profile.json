@@ -1,0 +1,50 @@
+{
+  "chromium": "156.0.8078.79",
+  "dexie": "4.4.7",
+  "counts": {
+    "stock.pointUpdate": {
+      "transactions": 1,
+      "getAllKeys": 1,
+      "get": 1,
+      "put": 1,
+      "complete": 1
+    },
+    "stock.put": {
+      "transactions": 1,
+      "put": 1,
+      "complete": 1
+    },
+    "stock.bulkPut": {
+      "transactions": 1,
+      "put": 1000,
+      "complete": 1
+    },
+    "stock.bulkDelete": {
+      "transactions": 1,
+      "delete": 1000,
+      "complete": 1
+    },
+    "fast.pointUpdate": {
+      "transactions": 1,
+      "get": 1,
+      "put": 1,
+      "complete": 1
+    },
+    "fast.put": {
+      "transactions": 1,
+      "put": 1,
+      "complete": 1
+    },
+    "fast.bulkPut": {
+      "transactions": 1,
+      "put": 1000,
+      "complete": 1
+    },
+    "fast.bulkDelete": {
+      "transactions": 1,
+      "getAllKeys": 1,
+      "deleteRange": 1,
+      "complete": 1
+    }
+  }
+}

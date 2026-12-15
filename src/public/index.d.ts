@@ -76,4 +76,5 @@ export { RangeSet };
 
 /** Exporting 'Dexie' as the default export.
  **/
+export * from './types/resident';
 export default Dexie;

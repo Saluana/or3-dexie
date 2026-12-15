@@ -9,9 +9,9 @@ if (_Dexie.semVer !== Dexie.semVer) {
 }
 const {
     liveQuery, mergeRanges, rangesOverlap, RangeSet, cmp, Entity,
-    PropModification, replacePrefix, add, remove,
+    PropModification, replacePrefix, add, remove, openResident,
     DexieYProvider } = Dexie;
 export { liveQuery, mergeRanges, rangesOverlap, RangeSet, cmp, Dexie, Entity,
-    PropModification, replacePrefix, add, remove,
+    PropModification, replacePrefix, add, remove, openResident,
     DexieYProvider};
 export default Dexie;

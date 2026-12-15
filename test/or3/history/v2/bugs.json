@@ -1,0 +1,645 @@
+{
+  "chromium": "156.0.8078.79",
+  "dexie": "4.4.7",
+  "stock": {
+    "version": "4.4.7",
+    "passed": 1,
+    "cases": [
+      {
+        "test": "or preserves distinct IndexedDB identities and deduplicates both branches",
+        "expected": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "actual": [
+          0,
+          6,
+          7,
+          10,
+          11,
+          11,
+          12,
+          13,
+          14,
+          15,
+          17
+        ],
+        "pass": false
+      },
+      {
+        "test": "distinct uses IndexedDB key equality",
+        "expected": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "actual": [
+          0,
+          6,
+          7,
+          11,
+          11,
+          12,
+          13,
+          14,
+          15,
+          17
+        ],
+        "pass": false
+      },
+      {
+        "test": "distinct state resets between executions",
+        "expected": [
+          6,
+          6
+        ],
+        "actual": [
+          6,
+          0
+        ],
+        "pass": false
+      },
+      {
+        "test": "distinct remains before limit",
+        "expected": [
+          1,
+          2,
+          3
+        ],
+        "actual": [
+          1,
+          2,
+          3
+        ],
+        "pass": true
+      },
+      {
+        "test": "repeated anyOf cursor",
+        "expected": [
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            1,
+            5
+          ],
+          [
+            5
+          ]
+        ],
+        "pass": false
+      },
+      {
+        "test": "repeated inAnyRange cursor",
+        "expected": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            1,
+            2,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            5
+          ]
+        ],
+        "pass": false
+      },
+      {
+        "test": "cloned anyOf reverse stays independent",
+        "expected": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": {
+          "error": "DataError"
+        },
+        "pass": false
+      },
+      {
+        "test": "concurrent range cursors",
+        "expected": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            5,
+            2,
+            1
+          ]
+        ],
+        "actual": {
+          "error": "DataError"
+        },
+        "pass": false
+      },
+      {
+        "test": "keys then each still receives rows",
+        "expected": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "actual": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "pass": false
+      },
+      {
+        "test": "uniqueKeys then keys preserves duplicates",
+        "expected": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2
+        ],
+        "actual": [
+          0,
+          1,
+          2
+        ],
+        "pass": false
+      },
+      {
+        "test": "reverse noneOf ignores duplicate exclusions",
+        "expected": [
+          6,
+          5,
+          2,
+          1
+        ],
+        "actual": [
+          2,
+          1
+        ],
+        "pass": false
+      },
+      {
+        "test": "until needs values for primaryKeys",
+        "expected": [
+          1,
+          2
+        ],
+        "actual": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "pass": false
+      },
+      {
+        "test": "until needs values for keys",
+        "expected": [
+          0,
+          0
+        ],
+        "actual": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2
+        ],
+        "pass": false
+      },
+      {
+        "test": "cloned ignoreCase queries are independent",
+        "expected": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": {
+          "error": "DataError"
+        },
+        "pass": false
+      },
+      {
+        "test": "bulkUpdate maps every failed position after skipping a missing row",
+        "expected": [
+          1,
+          2
+        ],
+        "actual": [
+          2
+        ],
+        "pass": false
+      }
+    ]
+  },
+  "fork": {
+    "version": "4.4.7",
+    "passed": 15,
+    "cases": [
+      {
+        "test": "or preserves distinct IndexedDB identities and deduplicates both branches",
+        "expected": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "actual": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "pass": true
+      },
+      {
+        "test": "distinct uses IndexedDB key equality",
+        "expected": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "actual": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ],
+        "pass": true
+      },
+      {
+        "test": "distinct state resets between executions",
+        "expected": [
+          6,
+          6
+        ],
+        "actual": [
+          6,
+          6
+        ],
+        "pass": true
+      },
+      {
+        "test": "distinct remains before limit",
+        "expected": [
+          1,
+          2,
+          3
+        ],
+        "actual": [
+          1,
+          2,
+          3
+        ],
+        "pass": true
+      },
+      {
+        "test": "repeated anyOf cursor",
+        "expected": [
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "pass": true
+      },
+      {
+        "test": "repeated inAnyRange cursor",
+        "expected": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            1,
+            2,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            1,
+            2,
+            5
+          ]
+        ],
+        "pass": true
+      },
+      {
+        "test": "cloned anyOf reverse stays independent",
+        "expected": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "pass": true
+      },
+      {
+        "test": "concurrent range cursors",
+        "expected": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            5,
+            2,
+            1
+          ]
+        ],
+        "actual": [
+          [
+            1,
+            2,
+            5
+          ],
+          [
+            5,
+            2,
+            1
+          ]
+        ],
+        "pass": true
+      },
+      {
+        "test": "keys then each still receives rows",
+        "expected": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "actual": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "pass": true
+      },
+      {
+        "test": "uniqueKeys then keys preserves duplicates",
+        "expected": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2
+        ],
+        "actual": [
+          0,
+          0,
+          1,
+          1,
+          2,
+          2
+        ],
+        "pass": true
+      },
+      {
+        "test": "reverse noneOf ignores duplicate exclusions",
+        "expected": [
+          6,
+          5,
+          2,
+          1
+        ],
+        "actual": [
+          6,
+          5,
+          2,
+          1
+        ],
+        "pass": true
+      },
+      {
+        "test": "until needs values for primaryKeys",
+        "expected": [
+          1,
+          2
+        ],
+        "actual": [
+          1,
+          2
+        ],
+        "pass": true
+      },
+      {
+        "test": "until needs values for keys",
+        "expected": [
+          0,
+          0
+        ],
+        "actual": [
+          0,
+          0
+        ],
+        "pass": true
+      },
+      {
+        "test": "cloned ignoreCase queries are independent",
+        "expected": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "actual": [
+          [
+            5,
+            1
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "pass": true
+      },
+      {
+        "test": "bulkUpdate maps every failed position after skipping a missing row",
+        "expected": [
+          1,
+          2
+        ],
+        "actual": [
+          1,
+          2
+        ],
+        "pass": true
+      }
+    ]
+  }
+}

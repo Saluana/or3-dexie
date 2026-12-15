@@ -79,90 +79,72 @@ export function addIgnoreCaseAlgorithm(
   needles,
   suffix
 ) {
-  /// <param name="needles" type="Array" elementType="String"></param>
-  var upper,
-    lower,
-    compare,
-    upperNeedles,
-    lowerNeedles,
-    direction,
-    nextKeySuffix,
-    needlesLen = needles.length;
-  if (!needles.every((s) => typeof s === 'string')) {
+  if (!needles.every((s) => typeof s === 'string'))
     return fail(whereClause, STRING_EXPECTED);
+  const needlesLen = needles.length;
+  function prepare(dir: 'next' | 'prev') {
+    const upper = upperFactory(dir);
+    const lower = lowerFactory(dir);
+    const compare = dir === 'next' ? simpleCompare : simpleCompareReverse;
+    const bounds = needles
+      .map((needle) => ({ lower: lower(needle), upper: upper(needle) }))
+      .sort((a, b) => compare(a.lower, b.lower));
+    return {
+      upperNeedles: bounds.map((b) => b.upper),
+      lowerNeedles: bounds.map((b) => b.lower),
+      lower,
+      compare,
+    };
   }
-  function initDirection(dir) {
-    upper = upperFactory(dir);
-    lower = lowerFactory(dir);
-    compare = dir === 'next' ? simpleCompare : simpleCompareReverse;
-    var needleBounds = needles
-      .map(function (needle) {
-        return { lower: lower(needle), upper: upper(needle) };
-      })
-      .sort(function (a, b) {
-        return compare(a.lower, b.lower);
-      });
-    upperNeedles = needleBounds.map(function (nb) {
-      return nb.upper;
-    });
-    lowerNeedles = needleBounds.map(function (nb) {
-      return nb.lower;
-    });
-    direction = dir;
-    nextKeySuffix = dir === 'next' ? '' : suffix;
-  }
-  initDirection('next');
-
-  var c = new whereClause.Collection(whereClause, () =>
-    createRange(upperNeedles[0], lowerNeedles[needlesLen - 1] + suffix)
+  const forward = prepare('next');
+  const c = new whereClause.Collection(whereClause, () =>
+    createRange(
+      forward.upperNeedles[0],
+      forward.lowerNeedles[needlesLen - 1] + suffix
+    )
   );
-
-  c._ondirectionchange = function (direction) {
-    // This event onlys occur before filter is called the first time.
-    initDirection(direction);
-  };
-
-  var firstPossibleNeedle = 0;
-
-  c._addAlgorithm(function (cursor, advance, resolve) {
-    /// <param name="cursor" type="IDBCursor"></param>
-    /// <param name="advance" type="Function"></param>
-    /// <param name="resolve" type="Function"></param>
-    var key = cursor.key;
-    if (typeof key !== 'string') return false;
-    var lowerKey = lower(key);
-    if (match(lowerKey, lowerNeedles, firstPossibleNeedle)) {
-      return true;
-    } else {
-      var lowestPossibleCasing = null;
-      for (var i = firstPossibleNeedle; i < needlesLen; ++i) {
-        var casing = nextCasing(
-          key,
-          lowerKey,
-          upperNeedles[i],
-          lowerNeedles[i],
-          compare,
-          direction
-        );
-        if (casing === null && lowestPossibleCasing === null)
-          firstPossibleNeedle = i + 1;
-        else if (
-          lowestPossibleCasing === null ||
-          compare(lowestPossibleCasing, casing) > 0
-        ) {
-          lowestPossibleCasing = casing;
-        }
-      }
-      if (lowestPossibleCasing !== null) {
-        advance(function () {
-          cursor.continue(lowestPossibleCasing + nextKeySuffix);
-        });
+  c._ctx.algorithm = (direction) => {
+    const { upperNeedles, lowerNeedles, lower, compare } =
+      direction === 'next' ? forward : prepare(direction);
+    const nextKeySuffix = direction === 'next' ? '' : suffix;
+    let firstPossibleNeedle = 0;
+    return (cursor, advance, resolve) => {
+      var key = cursor.key;
+      if (typeof key !== 'string') return false;
+      var lowerKey = lower(key);
+      if (match(lowerKey, lowerNeedles, firstPossibleNeedle)) {
+        return true;
       } else {
-        advance(resolve);
+        var lowestPossibleCasing = null;
+        for (var i = firstPossibleNeedle; i < needlesLen; ++i) {
+          var casing = nextCasing(
+            key,
+            lowerKey,
+            upperNeedles[i],
+            lowerNeedles[i],
+            compare,
+            direction
+          );
+          if (casing === null && lowestPossibleCasing === null)
+            firstPossibleNeedle = i + 1;
+          else if (
+            lowestPossibleCasing === null ||
+            compare(lowestPossibleCasing, casing) > 0
+          ) {
+            lowestPossibleCasing = casing;
+          }
+        }
+        if (lowestPossibleCasing !== null) {
+          advance(function () {
+            cursor.continue(lowestPossibleCasing + nextKeySuffix);
+          });
+        } else {
+          advance(resolve);
+        }
+        return false;
       }
-      return false;
-    }
-  });
+    };
+  };
   return c;
 }
 

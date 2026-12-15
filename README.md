@@ -1,4 +1,14 @@
-# Dexie.js
+# OR3 Dexie
+
+This fork builds on [Dexie.js](https://github.com/dexie/Dexie.js) 4.4.7. It adds batched collection reads, range planning, verified bulk deletes and fixes for mixed keys, repeated queries and update errors. The normal Dexie API keeps the existing IndexedDB layout.
+
+The experimental [resident table](test/or3/README.md#resident-tables) stores a separate journal and keeps a working copy in memory. It requires one owner and enough memory for the data. The largest gains came from warm reads and grouped writes. Individual durable writes and reopening can be slower.
+
+[Build and test the fork](test/or3/README.md) · [Correctness findings](test/or3/BUGS.md) · [Original benchmark results](test/or3/history/v2/RESULTS.md)
+
+## Upstream Dexie.js documentation
+
+The npm and CDN links below refer to upstream releases. Build this checkout to use the fork.
 
 [![NPM Version][npm-image]][npm-url] ![Build Status](https://github.com/dexie/Dexie.js/actions/workflows/main.yml/badge.svg) [![Join our Discord](https://img.shields.io/discord/1328303736363421747?label=Discord&logo=discord&style=badge)](https://discord.gg/huhre7MHBF)
 

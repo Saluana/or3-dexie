@@ -13,12 +13,18 @@ import {
   addReplayFilter,
   addFilter,
   addMatchFilter,
+  addFilterFactory,
+  batchRead,
+  canBatch,
+  canPageFilter,
+  pageFilter,
+  keyIdentity,
 } from './collection-helpers';
-import { rejection } from '../../helpers/promise';
+import { PSD, rejection } from '../../helpers/promise';
+import { standardCores } from '../dexie/generate-middleware-stacks';
 import { combine } from '../../functions/combine';
 import {
   extend,
-  hasOwn,
   deepClone,
   keys,
   setByKeyPath,
@@ -54,8 +60,13 @@ export class Collection implements ICollection {
     keysOnly: boolean;
     dir: 'next' | 'prev';
     unique: '' | 'unique';
-    algorithm?: Function | null;
-    filter?: Function | null;
+    algorithm?: ((direction: 'next' | 'prev') => Function) | null;
+    batchAlgorithm?: (direction: 'next' | 'prev') => Function;
+    batchRanges?: DBCoreKeyRange[];
+    filter?: (() => Function) | null;
+    pageFilter?: () => Function;
+    needsValues?: boolean;
+    simpleOffset?: boolean;
     replayFilter: Function | null;
     justLimit: boolean; // True if a replayFilter is just a filter that performs a "limit" operation (or none at all)
     isMatch: Function | null;
@@ -89,7 +100,8 @@ export class Collection implements ICollection {
 
   _addAlgorithm(fn) {
     var ctx = this._ctx;
-    ctx.algorithm = combine(ctx.algorithm, fn);
+    const previous = ctx.algorithm;
+    ctx.algorithm = previous ? (dir) => combine(previous(dir), fn) : () => fn;
   }
 
   _iterate(
@@ -109,6 +121,7 @@ export class Collection implements ICollection {
       ctx = Object.create(this._ctx);
     if (props) extend(ctx, props);
     rv._ctx = ctx;
+    rv.db = this.db;
     return rv;
   }
 
@@ -142,6 +155,8 @@ export class Collection implements ICollection {
     return this._read((trans) => {
       const ctx = this._ctx;
       const coreTable = ctx.table.core;
+      if (canPageFilter(ctx, trans)) return pageFilter(ctx, trans, true);
+      if (canBatch(ctx, 'count')) return batchRead(ctx, trans, 'count');
       if (isPlainKeyRange(ctx, true)) {
         // This is a plain key range. We can use the count() method if the index.
         return coreTable
@@ -207,6 +222,8 @@ export class Collection implements ICollection {
   toArray(cb?): PromiseExtended<any[]> {
     return this._read((trans) => {
       var ctx = this._ctx;
+      if (canPageFilter(ctx, trans)) return pageFilter(ctx, trans, false);
+      if (canBatch(ctx, 'rows')) return batchRead(ctx, trans, 'rows');
       if (isPlainKeyRange(ctx, true) && ctx.limit > 0) {
         // Special optimization using IDBObjectStore.getAll() or IDBKeyRange.getAll().
         // For reverse queries on IDB 3.0+ browsers, uses getAll(options) with direction.
@@ -244,6 +261,8 @@ export class Collection implements ICollection {
   offset(offset: number): Collection {
     var ctx = this._ctx;
     if (offset <= 0) return this;
+    ctx.simpleOffset =
+      !ctx.replayFilter && Number.isSafeInteger(offset) && offset <= 0xffffffff;
     ctx.offset += offset; // For count()
     if (isPlainKeyRange(ctx)) {
       addReplayFilter(ctx, () => {
@@ -297,6 +316,7 @@ export class Collection implements ICollection {
    *
    **/
   until(filterFunction: (x) => boolean, bIncludeStopEntry?) {
+    this._ctx.needsValues = true;
     addFilter(this._ctx, function (cursor, advance, resolve) {
       if (filterFunction(cursor.value)) {
         advance(resolve);
@@ -337,9 +357,12 @@ export class Collection implements ICollection {
    **/
   filter(filterFunction: (x) => boolean): Collection {
     /// <param name="jsFunctionFilter" type="Function">function(val){return true/false}</param>
+    const canPage =
+      !this._ctx.filter || this._ctx.filter === this._ctx.pageFilter;
     addFilter(this._ctx, function (cursor) {
       return filterFunction(cursor.value);
     });
+    if (canPage) this._ctx.pageFilter = this._ctx.filter;
     // match filters not used in Dexie.js but can be used by 3rd part libraries to test a
     // collection for a match without querying DB. Used by Dexie.Observable.
     addMatchFilter(this._ctx, filterFunction);
@@ -391,10 +414,11 @@ export class Collection implements ICollection {
    **/
   eachKey(cb?) {
     var ctx = this._ctx;
-    ctx.keysOnly = !ctx.isMatch;
-    return this.each(function (val, cursor) {
-      cb(cursor.key, cursor);
-    });
+    return this.clone({ keysOnly: !(ctx.isMatch || ctx.needsValues) }).each(
+      function (val, cursor) {
+        cb(cursor.key, cursor);
+      }
+    );
   }
 
   /** Collection.eachUniqueKey()
@@ -403,8 +427,7 @@ export class Collection implements ICollection {
    *
    **/
   eachUniqueKey(cb?) {
-    this._ctx.unique = 'unique';
-    return this.eachKey(cb);
+    return this.clone({ unique: 'unique' }).eachKey(cb);
   }
 
   /** Collection.eachPrimaryKey()
@@ -414,10 +437,11 @@ export class Collection implements ICollection {
    **/
   eachPrimaryKey(cb?) {
     var ctx = this._ctx;
-    ctx.keysOnly = !ctx.isMatch;
-    return this.each(function (val, cursor) {
-      cb(cursor.primaryKey, cursor);
-    });
+    return this.clone({ keysOnly: !(ctx.isMatch || ctx.needsValues) }).each(
+      function (val, cursor) {
+        cb(cursor.primaryKey, cursor);
+      }
+    );
   }
 
   /** Collection.keys()
@@ -427,11 +451,27 @@ export class Collection implements ICollection {
    **/
   keys(cb?) {
     var ctx = this._ctx;
-    ctx.keysOnly = !ctx.isMatch;
+    if (
+      ctx.isPrimKey &&
+      !ctx.valueMapper &&
+      !ctx.unique &&
+      !PSD.subscr &&
+      ((isPlainKeyRange(ctx, true) &&
+        (ctx.limit === Infinity ||
+          (Number.isInteger(ctx.limit) &&
+            ctx.limit > 0 &&
+            ctx.limit <= 0xffffffff))) ||
+        canBatch(ctx, 'keys'))
+    )
+      return this.primaryKeys(cb);
+    if (!ctx.isPrimKey && canBatch(ctx, 'indexKeys'))
+      return this._read((trans) => batchRead(ctx, trans, 'indexKeys'), cb);
+
     var a = [];
-    return this.each(function (item, cursor) {
-      a.push(cursor.key);
-    })
+    return this.clone({ keysOnly: !(ctx.isMatch || ctx.needsValues) })
+      .each(function (item, cursor) {
+        a.push(cursor.key);
+      })
       .then(function () {
         return a;
       })
@@ -445,6 +485,8 @@ export class Collection implements ICollection {
    **/
   primaryKeys(cb?): PromiseExtended<IndexableType[]> {
     var ctx = this._ctx;
+    if (canBatch(ctx, 'keys'))
+      return this._read((trans) => batchRead(ctx, trans, 'keys'), cb);
     if (isPlainKeyRange(ctx, true) && ctx.limit > 0) {
       // Special optimization using IDBObjectStore.getAllKeys() or IDBKeyRange.getAllKeys().
       // For reverse queries on IDB 3.0+ browsers, uses getAllKeys(options) with direction.
@@ -464,11 +506,11 @@ export class Collection implements ICollection {
         .then(({ result }) => result)
         .then(cb);
     }
-    ctx.keysOnly = !ctx.isMatch;
     var a = [];
-    return this.each(function (item, cursor) {
-      a.push(cursor.primaryKey);
-    })
+    return this.clone({ keysOnly: !(ctx.isMatch || ctx.needsValues) })
+      .each(function (item, cursor) {
+        a.push(cursor.primaryKey);
+      })
       .then(function () {
         return a;
       })
@@ -481,8 +523,7 @@ export class Collection implements ICollection {
    *
    **/
   uniqueKeys(cb?) {
-    this._ctx.unique = 'unique';
-    return this.keys(cb);
+    return this.clone({ unique: 'unique' }).keys(cb);
   }
 
   /** Collection.firstKey()
@@ -516,12 +557,14 @@ export class Collection implements ICollection {
     var ctx = this._ctx,
       idx = ctx.index && ctx.table.schema.idxByName[ctx.index];
     if (!idx || !idx.multi) return this; // distinct() only makes differencies on multiEntry indexes.
-    var set = {};
-    addFilter(this._ctx, function (cursor: DBCoreCursor) {
-      var strKey = cursor.primaryKey.toString(); // Converts any Date to String, String to String, Number to String and Array to comma-separated string
-      var found = hasOwn(set, strKey);
-      set[strKey] = true;
-      return !found;
+    addFilterFactory(ctx, () => {
+      const seen = new Set<string | number>();
+      return (cursor: DBCoreCursor) => {
+        const key = keyIdentity(cursor.primaryKey);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      };
     });
     return this;
   }
@@ -544,6 +587,7 @@ export class Collection implements ICollection {
         ) => void | boolean)
   ): PromiseExtended<number> {
     var ctx = this._ctx;
+    const standalone = !ctx.table._tx && !PSD.trans;
     return this._write((trans) => {
       var modifyer: (
         obj: any,
@@ -586,126 +630,142 @@ export class Collection implements ICollection {
         }
       };
       const isUnconditionalDelete = changes === deleteCallback; // Collection.delete() calls this.
-      return this.clone()
-        .primaryKeys()
-        .then((keys) => {
-          const criteria = isPlainKeyRange(ctx) &&
-            ctx.limit === Infinity &&
-            (typeof changes !== 'function' || isUnconditionalDelete) && {
-              index: ctx.index,
-              range: ctx.range,
-            };
-
-          const nextChunk = (offset: number) => {
-            const count = Math.min(limit, keys.length - offset);
-            const keysInChunk = keys.slice(offset, offset + count);
-            return (
-              isUnconditionalDelete
-                ? Promise.resolve([])
-                : coreTable.getMany({
-                    trans,
-                    keys: keysInChunk,
-                    cache: 'immutable', // Optimize for 2 things:
-                    // 1) observability-middleware can track changes better.
-                    // 2) hooks middleware don't have to query the existing values again when tracking changes.
-                    // We can use "immutable" because we promise to not touch the values we retrieve here!
-                  })
-            ).then((values) => {
-              const addValues = [];
-              const putValues = [];
-              const putKeys = outbound ? [] : null;
-              const deleteKeys = isUnconditionalDelete ? keysInChunk : [];
-              if (!isUnconditionalDelete)
-                for (let i = 0; i < count; ++i) {
-                  const origValue = values[i];
-                  const ctx = {
-                    value: deepClone(origValue),
-                    primKey: keys[offset + i],
-                  };
-                  if (modifyer.call(ctx, ctx.value, ctx) !== false) {
-                    if (ctx.value == null) {
-                      // Deleted
-                      deleteKeys.push(keys[offset + i]);
-                    } else if (
-                      !outbound &&
-                      cmp(extractKey(origValue), extractKey(ctx.value)) !== 0
-                    ) {
-                      // Changed primary key of inbound
-                      deleteKeys.push(keys[offset + i]);
-                      addValues.push(ctx.value);
-                    } else {
-                      // Changed value
-                      putValues.push(ctx.value);
-                      if (outbound) putKeys.push(keys[offset + i]);
-                    }
-                  }
-                }
-
-              return Promise.resolve(
-                addValues.length > 0 &&
-                  coreTable
-                    .mutate({ trans, type: 'add', values: addValues })
-                    .then((res) => {
-                      for (let pos in res.failures) {
-                        // Remove from deleteKeys the key of the object that failed to change its primary key
-                        deleteKeys.splice(parseInt(pos), 1);
-                      }
-                      applyMutateResult(addValues.length, res);
-                    })
-              )
-                .then(
-                  () =>
-                    (putValues.length > 0 ||
-                      (criteria && typeof changes === 'object')) &&
-                    coreTable
-                      .mutate({
-                        trans,
-                        type: 'put',
-                        keys: putKeys,
-                        values: putValues,
-                        criteria,
-                        changeSpec: typeof changes !== 'function' && changes,
-                        isAdditionalChunk: offset > 0,
-                      })
-                      .then((res) => applyMutateResult(putValues.length, res))
-                )
-                .then(
-                  () =>
-                    (deleteKeys.length > 0 ||
-                      (criteria && isUnconditionalDelete)) &&
-                    coreTable
-                      .mutate({
-                        trans,
-                        type: 'delete',
-                        keys: deleteKeys,
-                        criteria,
-                        isAdditionalChunk: offset > 0,
-                      })
-                      .then((res) =>
-                        builtInDeletionTrigger(ctx.table, deleteKeys, res)
-                      )
-                      .then((res) => applyMutateResult(deleteKeys.length, res))
-                )
-                .then(() => {
-                  return (
-                    keys.length > offset + count && nextChunk(offset + limit)
-                  );
-                });
-            });
+      // A single inbound record can be fetched directly, avoiding an
+      // IDB key lookup before the ordinary modify pipeline. The existing
+      // transaction cache supplies the same object to hooks.
+      const key = ctx.range.lower;
+      const point =
+        !isUnconditionalDelete &&
+        ctx.isPrimKey &&
+        !outbound &&
+        ctx.range.type === DBCoreRangeType.Equal &&
+        isPlainKeyRange(ctx) &&
+        standalone &&
+        (typeof key === 'string' || Number.isFinite(key)) &&
+        standardCores.has(this.db.core);
+      const getKeys: PromiseLike<IndexableType[]> = point
+        ? coreTable
+            .getMany({ trans, keys: [key], cache: 'immutable' })
+            .then(([row]) => (row === undefined ? [] : [key === 0 ? 0 : key]))
+        : this.clone().primaryKeys();
+      return getKeys.then((keys) => {
+        const criteria = isPlainKeyRange(ctx) &&
+          ctx.limit === Infinity &&
+          (typeof changes !== 'function' || isUnconditionalDelete) && {
+            index: ctx.index,
+            range: ctx.range,
           };
 
-          return nextChunk(0).then(() => {
-            if (totalFailures.length > 0)
-              throw new ModifyError(
-                'Error modifying one or more objects',
-                totalFailures,
-                successCount,
-                failedKeys as IndexableTypeArrayReadonly
-              );
+        const nextChunk = (offset: number) => {
+          const count = Math.min(limit, keys.length - offset);
+          const keysInChunk = keys.slice(offset, offset + count);
+          return (
+            isUnconditionalDelete
+              ? Promise.resolve([])
+              : coreTable.getMany({
+                  trans,
+                  keys: keysInChunk,
+                  cache: 'immutable', // Optimize for 2 things:
+                  // 1) observability-middleware can track changes better.
+                  // 2) hooks middleware don't have to query the existing values again when tracking changes.
+                  // We can use "immutable" because we promise to not touch the values we retrieve here!
+                })
+          ).then((values) => {
+            const addValues = [];
+            const putValues = [];
+            const putKeys = outbound ? [] : null;
+            const deleteKeys = isUnconditionalDelete ? keysInChunk : [];
+            if (!isUnconditionalDelete)
+              for (let i = 0; i < count; ++i) {
+                const origValue = values[i];
+                const ctx = {
+                  value: deepClone(origValue),
+                  primKey: keys[offset + i],
+                };
+                if (modifyer.call(ctx, ctx.value, ctx) !== false) {
+                  if (ctx.value == null) {
+                    // Deleted
+                    deleteKeys.push(keys[offset + i]);
+                  } else if (
+                    !outbound &&
+                    cmp(extractKey(origValue), extractKey(ctx.value)) !== 0
+                  ) {
+                    // Changed primary key of inbound
+                    deleteKeys.push(keys[offset + i]);
+                    addValues.push(ctx.value);
+                  } else {
+                    // Changed value
+                    putValues.push(ctx.value);
+                    if (outbound) putKeys.push(keys[offset + i]);
+                  }
+                }
+              }
 
-            return keys.length;
+            return Promise.resolve(
+              addValues.length > 0 &&
+                coreTable
+                  .mutate({ trans, type: 'add', values: addValues })
+                  .then((res) => {
+                    for (let pos in res.failures) {
+                      // Remove from deleteKeys the key of the object that failed to change its primary key
+                      deleteKeys.splice(parseInt(pos), 1);
+                    }
+                    applyMutateResult(addValues.length, res);
+                  })
+            )
+              .then(
+                () =>
+                  (putValues.length > 0 ||
+                    (criteria && typeof changes === 'object')) &&
+                  coreTable
+                    .mutate({
+                      trans,
+                      type: 'put',
+                      keys: putKeys,
+                      values: putValues,
+                      criteria,
+                      changeSpec: typeof changes !== 'function' && changes,
+                      isAdditionalChunk: offset > 0,
+                    })
+                    .then((res) => applyMutateResult(putValues.length, res))
+              )
+              .then(
+                () =>
+                  (deleteKeys.length > 0 ||
+                    (criteria && isUnconditionalDelete)) &&
+                  coreTable
+                    .mutate({
+                      trans,
+                      type: 'delete',
+                      keys: deleteKeys,
+                      criteria,
+                      isAdditionalChunk: offset > 0,
+                    })
+                    .then((res) =>
+                      builtInDeletionTrigger(ctx.table, deleteKeys, res)
+                    )
+                    .then((res) => applyMutateResult(deleteKeys.length, res))
+              )
+              .then(() => {
+                return (
+                  keys.length > offset + count && nextChunk(offset + limit)
+                );
+              });
           });
+        };
+
+        return nextChunk(0).then(() => {
+          if (totalFailures.length > 0)
+            throw new ModifyError(
+              'Error modifying one or more objects',
+              totalFailures,
+              successCount,
+              failedKeys as IndexableTypeArrayReadonly
+            );
+
+          return keys.length;
         });
+      });
     });
   }
 
@@ -723,8 +783,8 @@ export class Collection implements ICollection {
       isPlainKeyRange(ctx) &&
       !ctx.table.schema.yProps && // No Y documents on this table (requires special care)
       (ctx.isPrimKey || range.type === DBCoreRangeType.Any)
-    ) // if no range, we'll use clear().
-    {
+    ) {
+      // if no range, we'll use clear().
       // May use IDBObjectStore.delete(IDBKeyRange) in this case (Issue #208)
       // For chromium, this is the way most optimized version.
       // For IE/Edge, this could hang the indexedDB engine and make operating system instable

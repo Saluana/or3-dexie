@@ -199,7 +199,7 @@ export class WhereClause implements IWhereClause {
   anyOf(values: string[]): Collection;
   anyOf() {
     const set = getArrayOf.apply(NO_CHAR_ARRAY, arguments);
-    let compare = this._cmp;
+    const compare = this._cmp;
     try {
       set.sort(compare);
     } catch (e) {
@@ -210,34 +210,31 @@ export class WhereClause implements IWhereClause {
       createRange(set[0], set[set.length - 1])
     );
 
-    c._ondirectionchange = (direction) => {
-      compare = direction === 'next' ? this._ascending : this._descending;
-      set.sort(compare);
-    };
-
-    let i = 0;
-    c._addAlgorithm((cursor, advance, resolve) => {
-      const key = cursor.key;
-      while (compare(key, set[i]) > 0) {
-        // The cursor has passed beyond this key. Check next.
-        ++i;
-        if (i === set.length) {
-          // There is no next. Stop searching.
-          advance(resolve);
-          return false;
+    c._ctx.algorithm = (direction) => {
+      const forward = direction === 'next';
+      const cmpKey = forward ? this._ascending : this._descending;
+      let i = forward ? 0 : set.length - 1;
+      return (cursor, advance, resolve) => {
+        const key = cursor.key;
+        while (cmpKey(key, set[i]) > 0) {
+          i += forward ? 1 : -1;
+          if (i < 0 || i === set.length) {
+            advance(resolve);
+            return false;
+          }
         }
-      }
-      if (compare(key, set[i]) === 0) {
-        // The current cursor value should be included and we should continue a single step in case next item has the same key or possibly our next key in set.
-        return true;
-      } else {
-        // cursor.key not yet at set[i]. Forward cursor to the next key to hunt for.
-        advance(() => {
-          cursor.continue(set[i]);
-        });
+        if (cmpKey(key, set[i]) === 0) return true;
+        advance(() => cursor.continue(set[i]));
         return false;
-      }
-    });
+      };
+    };
+    // Cap fan-out on sparse lists. Index equality ranges must be unique.
+    if (set.length <= 32 && set.every((key) => compare(key, key) === 0)) {
+      c._ctx.batchRanges = set
+        .filter((key, j) => !j || compare(key, set[j - 1]) !== 0)
+        .map(rangeEqual);
+      c._ctx.batchAlgorithm = c._ctx.algorithm;
+    }
     return c;
   }
 
@@ -272,11 +269,7 @@ export class WhereClause implements IWhereClause {
       return fail(this, INVALID_KEY_ARGUMENT);
     }
     // Transform ["a","b","c"] to a set of ranges for between/above/below: [[minKey,"a"], ["a","b"], ["b","c"], ["c",maxKey]]
-    const ranges = set.reduce(
-      (res, val) =>
-        res ? res.concat([[res[res.length - 1][1], val]]) : [[minKey, val]],
-      null
-    );
+    const ranges = set.map((val, i) => [i ? set[i - 1] : minKey, val]);
     ranges.push([set[set.length - 1], this.db._maxKey]);
     return this.inAnyRange(ranges, {
       includeLowers: false,
@@ -295,8 +288,6 @@ export class WhereClause implements IWhereClause {
   ) {
     const cmp = this._cmp,
       ascending = this._ascending,
-      descending = this._descending,
-      min = this._min,
       max = this._max;
 
     if (ranges.length === 0) return emptyCollection(this);
@@ -317,50 +308,29 @@ export class WhereClause implements IWhereClause {
     const includeLowers = !options || options.includeLowers !== false; // Default to true
     const includeUppers = options && options.includeUppers === true; // Default to false
 
-    function addRange(ranges, newRange) {
-      let i = 0,
-        l = ranges.length;
-      for (; i < l; ++i) {
-        const range = ranges[i];
-        if (cmp(newRange[0], range[1]) < 0 && cmp(newRange[1], range[0]) > 0) {
-          range[0] = min(range[0], newRange[0]);
-          range[1] = max(range[1], newRange[1]);
-          break;
+    function rangeSorter(a, b) {
+      return ascending(a[0], b[0]);
+    }
+    let set: IndexableType[][];
+    try {
+      // Sort once, then sweep. Copy endpoints so the caller's arrays stay intact.
+      const sorted = ranges.map((r) => [r[0], r[1]]).sort(rangeSorter);
+      set = [];
+      for (const pair of sorted) {
+        const previous = set[set.length - 1];
+        if (
+          previous &&
+          (cmp(pair[0], previous[1]) < 0 ||
+            (includeUppers && includeLowers && cmp(pair[0], previous[1]) === 0))
+        ) {
+          previous[1] = max(previous[1], pair[1]);
+        } else {
+          set.push(pair);
         }
       }
-      if (i === l) ranges.push(newRange);
-      return ranges;
-    }
-
-    let sortDirection = ascending;
-    function rangeSorter(a, b) {
-      return sortDirection(a[0], b[0]);
-    }
-
-    // Join overlapping ranges
-    let set;
-    try {
-      set = ranges.reduce(addRange, []);
-      set.sort(rangeSorter);
     } catch (ex) {
       return fail(this, INVALID_KEY_ARGUMENT);
     }
-
-    let rangePos = 0;
-    const keyIsBeyondCurrentEntry = includeUppers
-      ? (key) => ascending(key, set[rangePos][1]) > 0
-      : (key) => ascending(key, set[rangePos][1]) >= 0;
-
-    const keyIsBeforeCurrentEntry = includeLowers
-      ? (key) => descending(key, set[rangePos][0]) > 0
-      : (key) => descending(key, set[rangePos][0]) >= 0;
-
-    function keyWithinCurrentRange(key) {
-      return !keyIsBeyondCurrentEntry(key) && !keyIsBeforeCurrentEntry(key);
-    }
-
-    let checkKey = keyIsBeyondCurrentEntry;
-
     const c = new this.Collection(this, () =>
       createRange(
         set[0][0],
@@ -369,48 +339,36 @@ export class WhereClause implements IWhereClause {
         !includeUppers
       )
     );
-
-    c._ondirectionchange = (direction) => {
-      if (direction === 'next') {
-        checkKey = keyIsBeyondCurrentEntry;
-        sortDirection = ascending;
-      } else {
-        checkKey = keyIsBeforeCurrentEntry;
-        sortDirection = descending;
-      }
-      set.sort(rangeSorter);
-    };
-
-    c._addAlgorithm((cursor, advance, resolve) => {
-      var key = cursor.key;
-      while (checkKey(key)) {
-        // The cursor has passed beyond this key. Check next.
-        ++rangePos;
-        if (rangePos === set.length) {
-          // There is no next. Stop searching.
-          advance(resolve);
+    c._ctx.algorithm = (direction) => {
+      const forward = direction === 'next';
+      let i = forward ? 0 : set.length - 1;
+      return (cursor, advance, resolve) => {
+        const key = cursor.key;
+        while (i >= 0 && i < set.length) {
+          const [lo, hi] = set[i];
+          const lower = cmp(key, lo);
+          const upper = cmp(key, hi);
+          const before = lower < 0 || (!includeLowers && lower === 0);
+          const after = upper > 0 || (!includeUppers && upper === 0);
+          if (forward ? after : before) {
+            i += forward ? 1 : -1;
+            continue;
+          }
+          if (!before && !after) return true;
+          if (lower !== 0 && upper !== 0)
+            advance(() => cursor.continue(forward ? lo : hi));
           return false;
         }
-      }
-      if (keyWithinCurrentRange(key)) {
-        // The current cursor value should be included and we should continue a single step in case next item has the same key or possibly our next key in set.
-        return true;
-      } else if (
-        this._cmp(key, set[rangePos][1]) === 0 ||
-        this._cmp(key, set[rangePos][0]) === 0
-      ) {
-        // includeUpper or includeLower is false so keyWithinCurrentRange() returns false even though we are at range border.
-        // Continue to next key but don't include this one.
+        advance(resolve);
         return false;
-      } else {
-        // cursor.key not yet at set[i]. Forward cursor to the next key to hunt for.
-        advance(() => {
-          if (sortDirection === ascending) cursor.continue(set[rangePos][0]);
-          else cursor.continue(set[rangePos][1]);
-        });
-        return false;
-      }
-    });
+      };
+    };
+    if (set.length <= 32 && set.every(([lo, hi]) => cmp(lo, hi) < 0)) {
+      c._ctx.batchRanges = set.map(([lo, hi]) =>
+        createRange(lo, hi, !includeLowers, !includeUppers)
+      );
+      c._ctx.batchAlgorithm = c._ctx.algorithm;
+    }
     return c;
   }
 

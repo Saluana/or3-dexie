@@ -35,6 +35,29 @@ import { UpdateSpec } from '../../public';
 import { cmp } from '../../functions/cmp';
 import { builtInDeletionTrigger } from './table-helpers';
 import { applyUpdateSpec } from '../../functions/apply-update-spec';
+import { nop } from '../../functions/chaining-functions';
+import { cache } from '../../live-query/cache/cache';
+import { standardCores } from '../dexie/generate-middleware-stacks';
+import { createRange } from '../where-clause/where-clause-helpers';
+
+function orderedDeleteRange(ids: IndexableType[]) {
+  const first = ids[0];
+  const last = ids[ids.length - 1];
+  if (typeof first !== 'string' && !Number.isFinite(first)) return null;
+  if (typeof first !== typeof last) return null;
+  const ascending = first < last;
+  for (let i = 0; i < ids.length; ++i) {
+    const id = ids[i];
+    if (
+      typeof id !== typeof first ||
+      !(Number.isFinite(id) || typeof id === 'string') ||
+      (i > 0 && !(ascending ? id > ids[i - 1] : id < ids[i - 1]))
+    )
+      return null;
+  }
+  const range = ascending ? createRange(first, last) : createRange(last, first);
+  return { range, ascending };
+}
 
 /** class Table
  *
@@ -736,19 +759,16 @@ export class Table implements ITable<any, IndexableType> {
           })
           .then(({ numFailures, failures }) => {
             if (numFailures === 0) return numEntries;
-            // Failure. bulkPut() may have a subset of keys
-            // so we must translate returned 'failutes' into the offsets of given argument:
+            // Remapping in place can overwrite the next unprocessed failure
+            // when some input keys have no matching record.
+            const byInput: { [offset: number]: Error } = {};
             for (const offset of Object.keys(failures)) {
-              const mappedOffset = offsetMap[Number(offset)];
-              if (mappedOffset != null) {
-                const failure = failures[offset];
-                delete failures[offset];
-                failures[mappedOffset] = failure;
-              }
+              const pos = Number(offset);
+              byInput[offsetMap[pos] ?? pos] = failures[pos];
             }
             throw new BulkError(
               `${this.name}.bulkUpdate(): ${numFailures} of ${numEntries} operations failed`,
-              failures
+              byInput
             );
           });
       });
@@ -762,7 +782,50 @@ export class Table implements ITable<any, IndexableType> {
    **/
   bulkDelete(keys: ReadonlyArray<IndexableType>): PromiseExtended<void> {
     const numKeys = keys.length;
+    const standalone = !this._tx && !PSD.trans;
     return this._trans('readwrite', (trans) => {
+      // An asynchronous preflight would reorder writes queued on an
+      // explicit transaction. Retain per-key requests for hooks and caches.
+      const cacheKey = `idb://${this.db.name}/${this.name}`;
+      if (
+        numKeys >= 128 &&
+        numKeys <= 65536 &&
+        Array.isArray(keys) &&
+        standalone &&
+        !this.schema.yProps &&
+        this.hook.deleting.fire === nop &&
+        standardCores.has(this.db.core) &&
+        !cache[cacheKey]
+      ) {
+        const ids: IndexableType[] = Array.prototype.slice.call(keys);
+        const ordered = orderedDeleteRange(ids);
+        if (ordered) {
+          const { range, ascending } = ordered;
+          const query = { index: this.core.schema.primaryKey, range };
+          const individual = () =>
+            this.core.mutate({ trans, type: 'delete', keys: ids });
+          // Verify every key in the interval under this transaction's
+          // write lock. A count alone cannot rule out fractional keys,
+          // absent records or other IDs interleaved with the batch.
+          return this.core
+            .query({ trans, query, values: false, limit: numKeys + 1 })
+            .then(({ result }) => {
+              if (
+                result.length !== numKeys ||
+                this.hook.deleting.fire !== nop ||
+                cache[cacheKey]
+              )
+                return individual();
+              for (let j = 0; j < numKeys; ++j) {
+                if (result[j] !== ids[ascending ? j : numKeys - 1 - j])
+                  return individual();
+              }
+              return this.core
+                .mutate({ trans, type: 'deleteRange', range })
+                .then((res) => (res.numFailures ? individual() : res));
+            });
+        }
+      }
       return this.core
         .mutate({ trans, type: 'delete', keys: keys as IndexableType[] })
         .then((res) => builtInDeletionTrigger(this, keys, res));

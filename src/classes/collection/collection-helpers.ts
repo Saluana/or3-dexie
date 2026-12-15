@@ -1,10 +1,15 @@
 import { combine } from '../../functions/combine';
 import { exceptions } from '../../errors';
-import { hasOwn } from '../../functions/utils';
-import { wrap } from '../../helpers/promise';
+import { toStringTag } from '../../functions/utils';
+import { cmp } from '../../functions/cmp';
+import { AnyRange } from '../../dbcore/keyrange';
+import { standardCores } from '../dexie/generate-middleware-stacks';
+import { createRange } from '../where-clause/where-clause-helpers';
+import { PSD, wrap } from '../../helpers/promise';
 import { Collection } from './';
 import {
   DBCoreCursor,
+  DBCoreKeyRange,
   DBCoreTable,
   DBCoreTransaction,
   DBCoreTableSchema,
@@ -13,6 +18,215 @@ import {
 import { nop } from '../../functions/chaining-functions';
 
 type CollectionContext = Collection['_ctx'];
+
+type BatchKind = 'rows' | 'keys' | 'indexKeys' | 'count';
+
+// Keep arbitrary cursor logic, unions, reading hooks and live queries on their original paths.
+export function canBatch(ctx: CollectionContext, kind: BatchKind): boolean {
+  if (
+    ctx.filter ||
+    ctx.error ||
+    ctx.or ||
+    ctx.unique ||
+    ctx.valueMapper ||
+    PSD.subscr ||
+    !(ctx.limit > 0) ||
+    (ctx.limit !== Infinity &&
+      (!Number.isSafeInteger(ctx.limit) || ctx.limit > 0xffffffff))
+  )
+    return false;
+  if (kind === 'indexKeys') {
+    // For scalar equality ranges the index keys are already known. Only
+    // their multiplicities are missing. Keep object keys on the cursor
+    // path so each result is independently cloned by IndexedDB.
+    const ranges = ctx.algorithm ? ctx.batchRanges : [ctx.range];
+    return (
+      !!ranges &&
+      ctx.limit === Infinity &&
+      !ctx.replayFilter &&
+      (!ctx.algorithm || ctx.algorithm === ctx.batchAlgorithm) &&
+      ranges.every(
+        (r) =>
+          r.type === DBCoreRangeType.Equal &&
+          (typeof r.lower === 'string' || typeof r.lower === 'number')
+      )
+    );
+  }
+  if (ctx.algorithm) {
+    if (ctx.algorithm !== ctx.batchAlgorithm || !ctx.justLimit) return false;
+    if (kind === 'count' && ctx.limit !== Infinity) return false;
+    return true;
+  }
+  if (!ctx.simpleOffset) return false;
+  if (kind === 'count') return ctx.limit === Infinity;
+  // Avoid materializing large skipped prefixes. Offset counts do not read rows.
+  return (
+    ctx.offset <= Math.min(1024, ctx.limit) &&
+    (ctx.limit === Infinity || ctx.offset + ctx.limit <= 0xffffffff)
+  );
+}
+
+export function batchRead(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  kind: 'count'
+): Promise<number>;
+export function batchRead(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  kind: Exclude<BatchKind, 'count'>
+): Promise<any[]>;
+export function batchRead(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  kind: BatchKind
+): Promise<number | any[]> {
+  const core = ctx.table.core;
+  const index = getIndexOrStore(ctx, core.schema);
+  const reverse = ctx.dir === 'prev';
+  const ranges = ctx.algorithm ? ctx.batchRanges : [ctx.range];
+  const ordered = reverse ? ranges.slice().reverse() : ranges;
+  if (kind === 'count' || kind === 'indexKeys') {
+    const counts = ordered.map((range) =>
+      core.count({ trans, query: { index, range } })
+    );
+    return Promise.all(counts).then((ns) => {
+      const total = ns.reduce((a, b) => a + b, 0);
+      if (kind === 'count') return Math.max(0, total - ctx.offset);
+      const keys = new Array(total);
+      let start = 0;
+      for (let i = 0; i < ns.length; ++i) {
+        const key = ordered[i].lower;
+        keys.fill(key === 0 ? 0 : key, start, start + ns[i]);
+        start += ns[i];
+      }
+      return keys;
+    });
+  }
+  const read = (range: DBCoreKeyRange, limit: number) =>
+    core
+      .query({
+        trans,
+        query: { index, range },
+        values: kind === 'rows',
+        direction: reverse ? 'prev' : undefined,
+        limit,
+      })
+      .then((response) => response.result);
+  if (ranges.length === 1) {
+    const page = read(ranges[0], ctx.offset + ctx.limit);
+    return ctx.offset ? page.then((rows) => rows.slice(ctx.offset)) : page;
+  }
+  if (ctx.limit === Infinity) {
+    return Promise.all(ordered.map((range) => read(range, Infinity))).then(
+      (groups) => [].concat(...groups)
+    );
+  }
+  // Fetch only the remaining page, and stop issuing requests once full.
+  const result = [];
+  function next(i: number): Promise<any[]> {
+    return read(ordered[i], ctx.limit - result.length).then((rows) => {
+      for (const row of rows) result.push(row);
+      return result.length < ctx.limit && i + 1 < ordered.length
+        ? next(i + 1)
+        : result;
+    });
+  }
+  return next(0);
+}
+
+// A pure filter chain on an inline primary index can scan pages instead of
+// waiting for a cursor event per record. Capture the continuation key before
+// invoking the predicate, which may mutate its input.
+export function canPageFilter(
+  ctx: CollectionContext,
+  trans: IDBTransaction
+): boolean {
+  if (
+    !standardCores.has(ctx.table.db.core) ||
+    !ctx.filter ||
+    ctx.filter !== ctx.pageFilter ||
+    !ctx.isPrimKey ||
+    ctx.algorithm ||
+    ctx.or ||
+    ctx.unique ||
+    ctx.valueMapper ||
+    !ctx.justLimit ||
+    trans.mode !== 'readonly' ||
+    PSD.subscr ||
+    PSD.trans?.explicit ||
+    (ctx.limit !== Infinity &&
+      !(Number.isSafeInteger(ctx.limit) && ctx.limit >= 32))
+  )
+    return false;
+  const path = ctx.table.core.schema.primaryKey.keyPath;
+  return typeof path === 'string' && path.length > 0 && !path.includes('.');
+}
+
+export function pageFilter(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  countOnly: true
+): Promise<number>;
+export function pageFilter(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  countOnly: false
+): Promise<any[]>;
+export function pageFilter(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  countOnly: boolean
+): Promise<number | any[]> {
+  const core = ctx.table.core;
+  const index = core.schema.primaryKey;
+  const reverse = ctx.dir === 'prev';
+  const filter = ctx.filter(),
+    limit = ctx.limit;
+  const { lower, upper, lowerOpen, upperOpen }: Partial<DBCoreKeyRange> =
+    ctx.range === AnyRange ? {} : ctx.range;
+  const copyKey = (key) =>
+    key != null && typeof key === 'object'
+      ? ctx.table.db._deps.IDBKeyRange.only(key).lower
+      : key;
+  const stop = copyKey(reverse ? lower : upper);
+  const output = [];
+  let count = 0;
+  let size = Math.min(512, limit);
+  function page(range: DBCoreKeyRange): Promise<number | any[]> {
+    return core
+      .query({
+        trans,
+        values: true,
+        limit: size,
+        direction: reverse ? 'prev' : undefined,
+        query: { index, range },
+      })
+      .then(({ result }) => {
+        let more = result.length === size;
+        let key;
+        if (more) {
+          key = copyKey(index.extractKey(result[size - 1]));
+          if (stop !== undefined && cmp(key, stop) === 0) more = false;
+        }
+        for (const value of result) {
+          if (filter({ value })) {
+            ++count;
+            if (!countOnly) output.push(value);
+            if (count === limit) break;
+          }
+        }
+        if (!more || count === limit) return countOnly ? count : output;
+        size = Math.min(size * 2, 512);
+        return page(
+          reverse
+            ? createRange(stop, key, lowerOpen, true)
+            : createRange(key, stop, true, upperOpen)
+        );
+      });
+  }
+  return page(ctx.range);
+}
 
 export function isPlainKeyRange(
   ctx: CollectionContext,
@@ -25,7 +239,16 @@ export function isPlainKeyRange(
 }
 
 export function addFilter(ctx: CollectionContext, fn: Function) {
-  ctx.filter = combine(ctx.filter, fn);
+  addFilterFactory(ctx, () => fn);
+}
+
+// Cursor filters may have state. Create a fresh instance for each execution.
+export function addFilterFactory(
+  ctx: CollectionContext,
+  create: () => Function
+) {
+  const previous = ctx.filter;
+  ctx.filter = previous ? () => combine(previous(), create()) : create;
 }
 
 export function addReplayFilter(
@@ -79,24 +302,46 @@ export function openCursor(
   });
 }
 
+// IndexedDB keys compare by type and value. Preserve array boundaries and
+// use byte contents for binary keys, including typed array subviews.
+export function keyIdentity(key: any): string | number {
+  if (typeof key === 'number') return key;
+  if (typeof key === 'string') return 's' + key;
+  if (Array.isArray(key)) {
+    return (
+      'a' +
+      key
+        .map((k) => {
+          const part = typeof k === 'number' ? 'n' + k : String(keyIdentity(k));
+          return part.length + ':' + part;
+        })
+        .join('')
+    );
+  }
+  if (toStringTag(key) === 'Date') return 'd' + key.getTime();
+  const bytes = ArrayBuffer.isView(key)
+    ? new Uint8Array(key.buffer, key.byteOffset, key.byteLength)
+    : new Uint8Array(key);
+  return 'b' + bytes.join(',');
+}
+
 export function iter(
   ctx: CollectionContext,
   fn: (item, cursor: DBCoreCursor, advance: Function) => void,
   coreTrans: DBCoreTransaction,
   coreTable: DBCoreTable
 ): Promise<any> {
-  const filter = ctx.replayFilter
-    ? combine(ctx.filter, ctx.replayFilter())
-    : ctx.filter;
+  const filter = combine(ctx.filter?.(), ctx.replayFilter?.());
+  const algorithm = ctx.algorithm?.(ctx.dir);
   if (!ctx.or) {
     return iterate(
       openCursor(ctx, coreTable, coreTrans),
-      combine(ctx.algorithm, filter),
+      combine(algorithm, filter),
       fn,
       !ctx.keysOnly && ctx.valueMapper
     );
   } else {
-    const set = {};
+    const set = new Set<string | number>();
 
     const union = (item: any, cursor: DBCoreCursor, advance) => {
       if (
@@ -108,12 +353,9 @@ export function iter(
           (err) => cursor.fail(err)
         )
       ) {
-        var primaryKey = cursor.primaryKey;
-        var key = '' + primaryKey;
-        if (key === '[object ArrayBuffer]')
-          key = '' + new Uint8Array(primaryKey);
-        if (!hasOwn(set, key)) {
-          set[key] = true;
+        const key = keyIdentity(cursor.primaryKey);
+        if (!set.has(key)) {
+          set.add(key);
           fn(item, cursor, advance);
         }
       }
@@ -123,7 +365,7 @@ export function iter(
       ctx.or._iterate(union, coreTrans),
       iterate(
         openCursor(ctx, coreTable, coreTrans),
-        ctx.algorithm,
+        algorithm,
         union,
         !ctx.keysOnly && ctx.valueMapper
       ),

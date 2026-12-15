@@ -1,0 +1,14 @@
+{
+  "name": "dexie-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node run.mjs checks && node run.mjs bugs && node run.mjs readchecks && node run.mjs writechecks && node run.mjs residentchecks && node run.mjs profile && node lifecycle.mjs",
+    "bench": "node run.mjs scale && node run.mjs io && node run.mjs readbench && node run.mjs writebench && node run.mjs bench && node report.mjs",
+    "report": "node report.mjs"
+  },
+  "dependencies": {
+    "dexie": "4.4.7",
+    "playwright-core": "1.66.0"
+  }
+}
