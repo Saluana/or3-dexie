@@ -152,15 +152,33 @@ export function createDBCore(
       !Number.isSafeInteger(keys[1])
     )
       return false;
-    const start = keys[0];
-    const step = keys[1] - start;
-    if (Math.abs(step) !== 1) return false;
-    for (let i = 2; i < n; ++i) {
-      if (!Number.isSafeInteger(keys[i]) || keys[i] !== start + i * step)
-        return false;
+    let lo = keys[0],
+      hi = lo;
+    let ordered = true;
+    const step = keys[1] - lo;
+    for (let i = 1; i < n; i++) {
+      const key = keys[i];
+      if (!Number.isSafeInteger(key)) return false;
+      if (key !== keys[0] + i * step) ordered = false;
+      if (key < lo) lo = key;
+      if (key > hi) hi = key;
+      if (hi - lo >= n) return false;
     }
-    const end = keys[n - 1];
-    const range = IdbKeyRange.bound(Math.min(start, end), Math.max(start, end));
+    if (hi - lo !== n - 1) return false;
+    // Reconstruct input order for shuffled dense batches. Each slot must
+    // occur exactly once. Duplicates require independently cloned values.
+    let positions: number[];
+    if (!ordered) {
+      positions = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const offset = keys[i] - lo;
+        if (positions[offset] !== undefined) return false;
+        positions[offset] = i;
+      }
+    }
+    const position = (key: number) =>
+      positions ? positions[key - lo] : step > 0 ? key - lo : hi - key;
+    const range = IdbKeyRange.bound(lo, hi);
     const probe = store.getAllKeys(range, n + 1);
     probe.onerror = eventRejectHandler(reject);
     probe.onsuccess = () => {
@@ -171,10 +189,11 @@ export function createDBCore(
           // so later edits to the caller's array cannot alter the requests.
           let pending = n;
           for (let i = 0; i < n; ++i) {
-            const req = store.get(start + i * step);
+            const key = lo + i;
+            const req = store.get(key);
             req.onerror = eventRejectHandler(reject);
             req.onsuccess = () => {
-              result[i] = req.result;
+              result[position(key)] = req.result;
               if (!--pending) resolve(result);
             };
           }
@@ -187,7 +206,7 @@ export function createDBCore(
         read.onsuccess = () => {
           const values = read.result;
           for (let i = 0; i < found.length; ++i) {
-            result[((found[i] as number) - start) * step] = values[i];
+            result[position(found[i] as number)] = values[i];
           }
           resolve(result);
         };

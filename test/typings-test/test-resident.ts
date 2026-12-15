@@ -52,3 +52,19 @@ async function testPaged() {
   await table.clear();
   table.close();
 }
+
+import Dexie, { AutomaticTable, openTable } from '../../dist/dexie';
+async function testDefaults() {
+  const auto: AutomaticTable<Message> =
+    await Dexie.openTable<Message>('default');
+  await auto.put({ id: 1, text: 'hello' });
+  const item: Message | undefined = await auto.get(1);
+  const rows = await auto.snapshot();
+  // @ts-expect-error Automatic snapshots cannot be edited.
+  rows[0].text = 'invalid';
+  await auto.close();
+  const named = await openTable<Message>('default', { groupCommit: false });
+  await named.close();
+  const db = new Dexie('normal', { groupCommit: false });
+  db.close();
+}

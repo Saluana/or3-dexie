@@ -194,7 +194,7 @@ export default async function checks() {
     const late = table.put(cycle);
     await table.close();
     await late;
-    table = await openResident(name);
+    table = await openResident(name, {groupCommit:false});
     const again = await table.get(70);
     ok(
       again === again.self && (await table.toArray()).length === 2,
@@ -202,7 +202,7 @@ export default async function checks() {
     );
     const n = writes.length;
     await Promise.all([table.put({ id: 91 }), table.put({ id: 92 })]);
-    ok(writes.length === n + 2, 'separate transactions by default');
+    ok(writes.length === n + 2, 'explicitly independent transactions');
     await table.clear();
     await table.close();
     table = await open();

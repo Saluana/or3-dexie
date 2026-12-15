@@ -4,7 +4,8 @@ export interface ResidentRecord {
 
 export interface ResidentOptions {
   /** true groups consecutive puts. 'writes' also groups bulk puts and runs of deletes.
-   *  Operations in a group commit or fail together. Off by default. */
+   *  Operations in a group commit or fail together. Defaults to 'writes'.
+   *  Set false for independent commits. */
   groupCommit?: boolean | 'writes';
 }
 
@@ -49,3 +50,12 @@ export interface ResidentTable<
 export function openResident<
   T extends ResidentRecord = ResidentRecord & Record<string, unknown>,
 >(name: string, options?: ResidentOptions): Promise<ResidentTable<T>>;
+
+/** Standalone table with automatic paging, grouped commits and a lazy memory mirror. */
+export type AutomaticTable<T extends ResidentRecord> = Omit<
+  ResidentTable<T>,
+  'stats' | 'checkpoint'
+>;
+export function openTable<
+  T extends ResidentRecord = ResidentRecord & Record<string, unknown>,
+>(name: string, options?: ResidentOptions): Promise<AutomaticTable<T>>;

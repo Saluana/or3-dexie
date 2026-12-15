@@ -21,6 +21,7 @@ try {
     '/checks.mjs': 'checks.mjs',
     '/io.mjs': 'io.mjs',
     '/bottlenecks.mjs': 'bottlenecks.mjs',
+    '/defaultchecks.mjs': 'defaultchecks.mjs',
     '/pagedchecks.mjs': 'pagedchecks.mjs',
     '/fastchecks.mjs': 'fastchecks.mjs',
     '/scale.mjs': 'scale.mjs',

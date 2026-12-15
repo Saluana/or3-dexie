@@ -1,5 +1,6 @@
 // Optional single-owner table for datasets that fit in memory. Each commit
 // persists packed changes in IndexedDB first. The Map is a rebuildable projection.
+import { openPageStore, type PageStore } from './paged';
 import { Dexie } from './classes/dexie';
 import { cmp } from './functions/cmp';
 import { hasOwn } from './functions/utils';
@@ -9,6 +10,7 @@ import type {
   ResidentRecord,
   ResidentSnapshot,
   ResidentOptions,
+  AutomaticTable,
 } from './public/types/resident';
 import type { Table } from './public/types/table';
 
@@ -275,9 +277,26 @@ function stage<T extends ResidentRecord>(base: Map<T['id'], T>) {
 // owner rather than allowing two divergent mirrors or serving stale data.
 export async function openResident<
   T extends ResidentRecord = ResidentRecord & Record<string, unknown>,
->(
+>(name: string, options: ResidentOptions = {}): Promise<ResidentTable<T>> {
+  return openManaged<T>(name, options, false);
+}
+
+export async function openTable<
+  T extends ResidentRecord = ResidentRecord & Record<string, unknown>,
+>(name: string, options: ResidentOptions = {}): Promise<AutomaticTable<T>> {
+  // Journal diagnostics only apply to the legacy resident storage format.
+  const { stats, checkpoint, ...table } = await openManaged<T>(
+    name,
+    options,
+    true
+  );
+  return Object.freeze(table);
+}
+
+async function openManaged<T extends ResidentRecord>(
   name: string,
-  { groupCommit = false }: ResidentOptions = {}
+  { groupCommit = 'writes' }: ResidentOptions,
+  automatic: boolean
 ): Promise<ResidentTable<T>> {
   if (typeof name !== 'string' || !name)
     throw new TypeError('Expected a table name');
@@ -289,7 +308,7 @@ export async function openResident<
     )
   )
     throw new TypeError('Invalid Unicode in table name');
-  const physical = 'dexie-resident-v1:' + name;
+  const physical = (automatic ? 'dexie-auto-v1:' : 'dexie-resident-v1:') + name;
   let release: () => void, acquired: () => void;
   const ready = new Promise<void>((resolve) => {
     acquired = resolve;
@@ -311,17 +330,41 @@ export async function openResident<
   let db: import('./public/types/dexie').Dexie;
   let journal: Table<JournalPage<T>, number>;
   try {
-    db = new Dexie(physical, {
-      autoOpen: false,
-      chromeTransactionDurability: 'strict',
-      addons: [],
-    });
+    if (!automatic)
+      db = new Dexie(physical, {
+        autoOpen: false,
+        chromeTransactionDurability: 'strict',
+        addons: [],
+      });
   } catch (e) {
     release();
     await lifetime;
     throw e;
   }
+  let storage: PageStore<T>;
+  let loaded = !automatic;
   const rows = new Map<T['id'], T>();
+  // Only point reads and writes touch the cold projection. A scan or
+  // transaction fills it once, while the same Web Lock is still held.
+  async function hydrate() {
+    const records = await storage.toArray();
+    if (failed) throw new Error('Table invalidated');
+    // The Web Lock guarantees these cached objects are still current.
+    // Retain their identities for callers already holding snapshots.
+    for (const row of records) if (!rows.has(row.id)) rows.set(row.id, row);
+    sorted = undefined;
+    orderedRows = undefined;
+    loaded = true;
+  }
+  function point<R>(id: T['id'], read: (row: T) => R): R | Promise<R> {
+    checkId(id);
+    if (loaded || rows.has(id)) return read(rows.get(id));
+    return storage.get(id).then((row) => {
+      if (failed) throw new Error('Table invalidated');
+      if (row !== undefined) rows.set(id, row);
+      return read(row);
+    });
+  }
   const validated = new WeakSet<T>();
   let snapshot: readonly ResidentSnapshot<T>[];
   let orderedRows: T[];
@@ -343,32 +386,42 @@ export async function openResident<
   function invalidate() {
     if (failed) return;
     failed = true;
-    db.close();
+    db?.close();
+    storage?.close();
     release();
   }
   try {
-    db.version(1).stores({ journal: '++seq' });
-    db.on('versionchange', invalidate);
-    db.on('close', invalidate);
-    await db.open();
-    journal = db.table<JournalPage<T>, number>('journal');
-    // Fetch at most 32 journal pages per request. The Web Lock excludes
-    // writers through this API between the short read transactions.
-    let last = 0;
-    for (;;) {
-      const pages = await journal.where('seq').above(last).limit(32).toArray();
-      for (const page of pages) {
-        if (page.puts) {
-          for (const row of page.puts) rows.set(checkId(row.id), row);
-          logged += page.puts.length;
-        } else {
-          for (const key of page.deletes) rows.delete(checkId(key));
-          logged += page.deletes.length;
+    if (automatic) {
+      storage = await openPageStore<T>(physical, invalidate);
+      loaded = storage.fresh;
+    } else {
+      db.version(1).stores({ journal: '++seq' });
+      db.on('versionchange', invalidate);
+      db.on('close', invalidate);
+      await db.open();
+      journal = db.table<JournalPage<T>, number>('journal');
+      // Fetch at most 32 journal pages per request. The Web Lock excludes
+      // writers through this API between the short read transactions.
+      let last = 0;
+      for (;;) {
+        const pages = await journal
+          .where('seq')
+          .above(last)
+          .limit(32)
+          .toArray();
+        for (const page of pages) {
+          if (page.puts) {
+            for (const row of page.puts) rows.set(checkId(row.id), row);
+            logged += page.puts.length;
+          } else {
+            for (const key of page.deletes) rows.delete(checkId(key));
+            logged += page.deletes.length;
+          }
+          last = page.seq;
+          pageCount++;
         }
-        last = page.seq;
-        pageCount++;
+        if (pages.length < 32) break;
       }
-      if (pages.length < 32) break;
     }
   } catch (e) {
     invalidate();
@@ -378,12 +431,16 @@ export async function openResident<
 
   type Batch = { puts: T[]; deletes: T['id'][]; done?: Promise<void> };
   let pending: Batch;
-  function schedule<R>(op: () => R | PromiseLike<R>): Promise<R> {
+  function schedule<R>(
+    op: () => R | PromiseLike<R>,
+    needsAll = false
+  ): Promise<R> {
     // Any independently scheduled operation is a barrier for pending writes.
     pending = undefined;
     if (closing || failed) return Promise.reject(new Error('Table closed'));
     const run = tail.then(() => {
       if (failed) throw new Error('Table invalidated');
+      if (needsAll && !loaded) return hydrate().then(op);
       return op();
     });
     tail = run.then(
@@ -400,23 +457,35 @@ export async function openResident<
   ) {
     if (!clear && !force && !puts.length && !deletes.length) return;
     const count = puts.length + deletes.length;
-    const replacement = !clear && !deletes.length && replacesAll(rows, puts);
-    const checkpoint =
-      !clear &&
-      (replacement ||
-        force ||
-        pageCount - Math.ceil(rows.size / PAGE) >= 1024 ||
-        (logged + count > Math.max(8192, 4 * rows.size) && logged > 0));
-    let entries: JournalPage<T>[];
-    if (checkpoint && !replacement) {
-      const next = new Map(rows);
-      for (const row of puts) next.set(row.id, row);
-      for (const id of deletes) next.delete(id);
-      entries = pages(Array.from(next.values()), []);
+    if (storage) {
+      await storage.apply(puts, deletes, clear);
+      if (clear) loaded = true;
     } else {
-      entries = pages(puts, deletes);
+      const replacement = !clear && !deletes.length && replacesAll(rows, puts);
+      const checkpoint =
+        !clear &&
+        (replacement ||
+          force ||
+          pageCount - Math.ceil(rows.size / PAGE) >= 1024 ||
+          (logged + count > Math.max(8192, 4 * rows.size) && logged > 0));
+      let entries: JournalPage<T>[];
+      if (checkpoint && !replacement) {
+        const next = new Map(rows);
+        for (const row of puts) next.set(row.id, row);
+        for (const id of deletes) next.delete(id);
+        entries = pages(Array.from(next.values()), []);
+      } else {
+        entries = pages(puts, deletes);
+      }
+      await persist(db.backendDB(), clear || checkpoint, entries);
+      if (checkpoint) ++checkpoints;
+      logged = checkpoint
+        ? entries.reduce((n, p) => n + (p.puts?.length || 0), 0)
+        : clear
+          ? count
+          : logged + count;
+      pageCount = (clear || checkpoint ? 0 : pageCount) + entries.length;
     }
-    await persist(db.backendDB(), clear || checkpoint, entries);
     if (clear || count) {
       snapshot = undefined;
       orderedRows = undefined;
@@ -443,9 +512,6 @@ export async function openResident<
       ) {
         orderedRows = puts;
       }
-      if (checkpoint) ++checkpoints;
-      logged = checkpoint ? rows.size : clear ? count : logged + count;
-      pageCount = (clear || checkpoint ? 0 : pageCount) + entries.length;
     } catch (e) {
       invalidate();
       throw e;
@@ -476,11 +542,25 @@ export async function openResident<
   }
   return Object.freeze<ResidentTable<T>>({
     get(id) {
-      return schedule(() => copy(rows.get(checkId(id)), true));
+      return schedule(() => point(id, (row) => copy(row, true)));
     },
     bulkGet(ids) {
       const keys = checkedList(ids, checkId);
       return schedule(() => {
+        // Small cold reads should not materialize an entire table. A
+        // larger batch uses the scan path and warms the complete mirror.
+        if (!loaded) {
+          const missing = Array.from(
+            new Set(keys.filter((id) => !rows.has(id)))
+          );
+          if (missing.length)
+            return storage.readKeys(missing).then((records) => {
+              if (failed) throw new Error('Table invalidated');
+              for (const row of records)
+                if (row !== undefined) rows.set(row.id, row);
+              return keys.map((id) => copy(rows.get(id), true));
+            });
+        }
         const result = new Array<T>(keys.length);
         // Reuse a matching prefix without a Map lookup. Check every key
         // before using its slot, including duplicates and mixed key types.
@@ -494,15 +574,15 @@ export async function openResident<
         }
         for (; i < keys.length; ++i) result[i] = copy(rows.get(keys[i]), true);
         return result;
-      });
+      }, keys.length >= 128);
     },
     toArray() {
       return schedule(() => {
         return inKeyOrder().map((row) => copy(row, true));
-      });
+      }, true);
     },
     getSnapshot(id) {
-      return schedule(() => immutable(rows.get(checkId(id)), validated));
+      return schedule(() => point(id, (row) => immutable(row, validated)));
     },
     snapshot() {
       return schedule(() => {
@@ -512,12 +592,12 @@ export async function openResident<
           snapshot = Object.freeze(records) as readonly ResidentSnapshot<T>[];
         }
         return snapshot;
-      });
+      }, true);
     },
     each(visitor) {
       return schedule(() => {
         for (const row of inKeyOrder()) visitor(copy(row, true));
-      });
+      }, true);
     },
     async put(record) {
       const value = capture(record);
@@ -570,7 +650,7 @@ export async function openResident<
         } finally {
           session.abort();
         }
-      });
+      }, true);
     },
     close() {
       if (!shutdown) {

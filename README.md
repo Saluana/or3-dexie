@@ -1,12 +1,24 @@
 # OR3 Dexie
 
-This fork builds on [Dexie.js](https://github.com/dexie/Dexie.js) 4.4.7. It adds batched collection reads, range planning, verified bulk deletes and fixes for mixed keys, repeated queries and update errors. The normal Dexie API keeps the existing IndexedDB layout.
+Keep using `new Dexie(name)` with existing databases. This fork automatically groups compatible requests, batches range queries, accelerates dense reads even when IDs arrive out of order, and verifies bulk deletes. No configuration or data migration is needed.
 
-The experimental [resident table](test/or3/README.md#resident-tables) stores a separate journal and keeps a working copy in memory. It requires one owner and enough memory for the data. The largest gains came from warm reads and grouped writes. Individual durable writes and reopening can be slower.
+For a **new standalone table**, use the default import and one call. The package name below assumes you installed this fork as `dexie`.
 
-The experimental [paged table](test/or3/README.md#paged-tables) packs consecutive numeric IDs into pages and reads a single key without replaying a journal. See the [persistent Chromium measurements](test/or3/history/v5/RESULTS.md) for strict writes, bulk operations and browser restarts.
+```js
+import Dexie from 'dexie';
 
-[Build and test the fork](test/or3/README.md) · [Correctness findings](test/or3/BUGS.md) · [Resident benchmarks](test/or3/history/v4/RESULTS.md)
+const messages = await Dexie.openTable('messages');
+try {
+  await messages.bulkPut([{ id: 1, text: 'Hello' }, { id: 2, text: 'World' }]);
+  console.log(await messages.get(1));
+} finally {
+  await messages.close();
+}
+```
+
+The standalone table chooses packed pages for dense numeric batches, point storage for other writes, and an in-memory copy for repeated reads. It requests strict durability, groups pending writes, and opens without replaying the entire table. It requires Web Locks, one owner and enough memory for the working set. It uses a separate database. Continue opening existing data through its original API.
+
+[Defaults and compatibility](test/or3/README.md#defaults) · [Build and test](test/or3/README.md#build-and-verify) · [Correctness findings](test/or3/BUGS.md) · [Default API measurements](test/or3/history/v6/RESULTS.md)
 
 ## Upstream Dexie.js documentation
 

@@ -2,6 +2,21 @@
 
 These experiments build from TypeScript on top of upstream commit `c293506814563ee55b5b2f5075370f271c7af87e`. The same source builds the standard, modern, and UMD bundles. The version remains 4.4.7. Load only one Dexie build per application because the package wrapper shares a singleton.
 
+## Defaults
+
+**Existing Dexie app** — Keep your constructor, schema and table calls. IndexedDB still holds one record per row. Indexes, hooks, live queries, existing transactions and schema upgrades stay on the standard path.
+
+On an open database, adjacent `get` and `bulkGet` calls can share a readonly transaction. Adjacent `put`, `bulkPut`, `delete` and small `bulkDelete` calls can share a write transaction. They must use the same connection, table and mode. The group is limited to 4,096 rows and closes at the microtask boundary. Reads separate writes. Explicit transactions, live query contexts, table hooks, custom middleware and operations requiring asynchronous preflight stay outside these groups. The configured durability is preserved. Individual request errors such as a unique constraint failure retain their own rejection. A transaction abort rolls back all writes in that transaction. Await each write for independent commits, or use `new Dexie(name, { groupCommit: false })` to disable automatic grouping.
+
+**New standalone data** — `const table = await Dexie.openTable('messages')` combines the paging and resident implementations. The default import, named exports and CommonJS package entry points all provide the same helpers. No engine selection or cache configuration is needed.
+
+- Use plain cloneable records with an own numeric or string `id`. The table supports `get`, `bulkGet`, `put`, `bulkPut`, `delete`, `bulkDelete`, `clear`, `toArray`, `each`, `getSnapshot`, `snapshot`, `transaction` and `close`. It has no secondary indexes, hooks, live subscriptions, sync or cross-table transactions.
+- Pending writes share a strict commit by default, with puts and deletes in separate groups. For explicit atomic changes use `table.transaction(async tx => { ... })` and only call the supplied handle inside it. A failed storage transaction rejects the group and leaves the memory copy unchanged. Passing `{ groupCommit: false }` disables grouping.
+- Consecutive numeric IDs, including shuffled intervals, use the [paged layout](#paged-tables). Other writes use individual edits. A deletion can mask an older row in a page. A later dense replacement clears the edits it covers in the same transaction.
+- After reopening, point reads and small bulk reads fetch only the requested edits and relevant pages. The first scan, transaction, full snapshot or bulk read of at least 128 keys loads the full table in memory. Repeated reads use the memory copy. Ordinary reads return independent copies. Use `snapshot()` or `getSnapshot(id)` to share immutable plain data. See [snapshot constraints](#repeated-reads-and-grouped-writes).
+- A Web Lock grants one cooperating owner at a time. Use a secure browser context and await `table.close()` when done. The storage name is `dexie-auto-v1:<name>`. No existing database is moved, imported or deleted. The same name passed to `new Dexie`, `openResident` or `openPaged` still addresses its original storage. Keep the original opener for existing data.
+- [Default API benchmarks](history/v6/RESULTS.md) compare regular schema tables and automatic standalone tables with stock Dexie.
+
 ## Build and verify
 
 Use Node 22 or 24, pnpm 10, npm and Chromium. Run these commands from the repository root. Adjust the Chromium path for your installation.
@@ -18,11 +33,12 @@ npm test --prefix test/or3
 npm run bench --prefix test/or3
 npm run bench:bottlenecks --prefix test/or3
 npm run bench:durable --prefix test/or3
+npm run bench:defaults --prefix test/or3
 ```
 
 The isolated npm install pins stock Dexie and Playwright Core. The comparison module comes from the freshly built `dist/modern/dexie.mjs`. To exercise the compatibility module, run `OR3_MODULE=../../dist/dexie.mjs npm test --prefix test/or3`. Module paths resolve from this test directory. The runner uses fresh browser profiles with synthetic IndexedDB data and a locally intercepted origin.
 
-The targeted tests include 513 collection and transaction assertions, 76 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks and three cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
+The targeted tests include 513 collection and transaction assertions, 79 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks, 35 automatic default checks and six cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
 
 ## Standard tables
 
@@ -58,7 +74,7 @@ try {
 - Use plain cloneable records with an own numeric or string `id`. Avoid accessors and proxies. Ordinary reads return copies. Bulk inputs must be arrays.
 - A resident table provides `each`, `getSnapshot`, `snapshot`, `get`, `bulkGet`, `toArray`, `put`, `bulkPut`, `delete`, `bulkDelete`, `clear`, `transaction`, `checkpoint`, `stats` and `close`. It has no secondary indexes, hooks, live queries, synchronization or cross-table transactions. Existing databases remain separate. There is no migration.
 - Inside a transaction use the supplied handle exclusively, and await its operations. Waiting on the outer table or nesting another transaction on the same owner can deadlock. Staged changes are visible inside the transaction. Throw to discard them.
-- Each standalone put commits separately by default. Passing `{ groupCommit: true }` to `openResident` lets up to 4,096 consecutive pending puts share a commit. Passing `{ groupCommit: 'writes' }` also batches consecutive `put` and `bulkPut` calls together, and groups `delete` and `bulkDelete` separately. Each group fits up to 4,096 rows. A larger bulk call keeps its own atomic commit. Reads, explicit transactions, changes between puts and deletes, and other operations separate groups. The group shares storage success or failure. Awaiting each put separately still requires individual commits.
+- The default `{ groupCommit: 'writes' }` batches consecutive `put` and `bulkPut` calls together, and groups `delete` and `bulkDelete` separately. Use `{ groupCommit: true }` for single puts only or `{ groupCommit: false }` for independent commits. Each group fits up to 4,096 rows. A larger bulk call keeps its own atomic commit. Reads, explicit transactions, changes between puts and deletes, and other operations separate groups. The group shares storage success or failure. Awaiting each put separately still requires individual commits.
 - A Web Lock enforces one cooperating owner. Close it before switching tabs. Use a secure context with Web Locks. Direct access to the underlying `dexie-resident-v1:` database bypasses ownership and risks stale reads or lost changes.
 - Each write packs changes into pages of up to 256 rows and requests strict IndexedDB durability. The mirror changes after commit. The private journal commits directly through one native transaction, using the existing storage format. Automatic checkpoints atomically compact the journal. A batch of at least 256 puts that contains every existing key exactly once and no other key also replaces the journal in that commit. Call `checkpoint()` for early compaction. Reopening replays up to 32 pages per request. Budget memory for the data, sorted keys, an array of ordered row references, snapshots and result copies. Large values can exceed storage limits. Test this mode with disposable data first.
 
@@ -67,7 +83,7 @@ Mutable reads copy plain nested objects and arrays from the private mirror, pres
 ### Repeated reads and grouped writes
 
 ```js
-const messages = await openResident('grouped-example', { groupCommit: 'writes' });
+const messages = await openResident('grouped-example');
 try {
   await Promise.all([
     messages.put({ id: 1, tags: ['new'] }),

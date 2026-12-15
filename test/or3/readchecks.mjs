@@ -35,6 +35,15 @@ export default async function readchecks(Stock, Fast) {
   };
   for (const [name, keys] of [
     ['ascending holes', integers(-50, 680)],
+    ['shuffled holes', integers(0, 256).map((i) => (i * 97 + 13) % 256)],
+    [
+      'shuffled fractional fallback',
+      integers(0, 256).map((i) => 700 + ((i * 97 + 13) % 256)),
+    ],
+    [
+      'dense span with repeated keys',
+      integers(0, 128).map((i) => (i === 10 ? 5 : i)),
+    ],
     ['descending holes', integers(-50, 680).reverse()],
     ['all absent', integers(1200, 60)],
     ['fractional interval', integers(600, 420)],

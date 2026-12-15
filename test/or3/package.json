@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node run.mjs checks && node run.mjs bugs && node run.mjs readchecks && node run.mjs writechecks && node run.mjs residentchecks && node run.mjs fastchecks && node run.mjs pagedchecks && node run.mjs profile && node lifecycle.mjs",
+    "test": "node run.mjs checks && node run.mjs bugs && node run.mjs readchecks && node run.mjs writechecks && node run.mjs residentchecks && node run.mjs fastchecks && node run.mjs pagedchecks && node run.mjs defaultchecks && node run.mjs profile && node lifecycle.mjs",
     "bench": "node run.mjs scale && node run.mjs io && node run.mjs readbench && node run.mjs writebench && node run.mjs bench && node report.mjs",
+    "bench:defaults": "node defaultbench.mjs",
     "bench:durable": "node durable.mjs && node restart.mjs",
     "bench:bottlenecks": "node run.mjs bottlenecks",
     "report": "node report.mjs"
