@@ -76,7 +76,15 @@ try {
     pages.push({ variant, page });
     console.log('Ready', variant);
   }
-  for (let round = 0; round <= rounds; round++) {
+  if (process.env.TRANSCRIPTS === '1') {
+    const { compareTranscripts } = await import('./chat-transcript.mjs');
+    await compareTranscripts(pages, probe, report);
+  }
+  for (
+    let round = 0;
+    process.env.TRANSCRIPTS !== '1' && round <= rounds;
+    round++
+  ) {
     for (const { variant, page } of round % 2 ? [...pages].reverse() : pages) {
       await page.bringToFront();
       const { database } = await page.evaluate(probe);
@@ -86,6 +94,8 @@ try {
           const { Or3DB } = await import('/_nuxt/db/client.ts');
           const { messagesByThread, appendTurnMessagesToDb } =
             await import('/_nuxt/db/messages.ts');
+          const { createChatPaletteSource } =
+            await import('/_nuxt/core/search/command-palette/sources/chat-source.ts');
           const db = new Or3DB(database);
           const timing = {};
           // Count actual browser calls in the excluded warm-up only.
@@ -239,6 +249,70 @@ try {
             phase = 'verify';
             if ((await messagesByThread('thread-000001', db)).length !== 26)
               throw Error('Missing messages');
+            // Keep the previous workloads intact. Also exercise changed
+            // writes and the actual incremental search path on an edited chat.
+            const context = {
+              workspaceId: database,
+              workspaceGeneration: 1,
+              getDb: async () => db,
+              canOpenNewPane: () => true,
+            };
+            const source = createChatPaletteSource();
+            const edits = bulk.map((row, i) => ({
+              ...row,
+              clock: row.clock + 1,
+              data: {
+                ...row.data,
+                content: 'revision-' + i + ' ' + row.data.content,
+              },
+            }));
+            await measure('changedBulkPut', () => db.messages.bulkPut(edits));
+            phase = 'verify';
+            const back = await db.messages.bulkGet(ids);
+            if (
+              back.some(
+                (row, i) =>
+                  row?.data.content !== edits[i].data.content ||
+                  row.clock !== edits[i].clock,
+              )
+            )
+              throw Error('Changed rows not committed');
+            const refresh = async () =>
+              source.loadRecords(context, ['thread-000000']);
+            const updated = await measure('refresh', refresh);
+            const resource = updated.resources.find(
+              (r) => r.recordId === 'thread-000000',
+            );
+            if (
+              !resource?.content.includes('revision-0 ') ||
+              resource.metadata.messageCount !== 4000 // The projection excludes the 1,000 tool messages.
+            )
+              throw Error('Incorrect search content after edit');
+            phase = 'edit';
+            await db.messages.update(ids[0], {
+              'data.content': 'correction-after-refresh',
+            });
+            const reread = await measure('refreshAgain', refresh);
+            const body = reread.resources.find(
+              (r) => r.recordId === 'thread-000000',
+            )?.content;
+            if (
+              !body?.includes('correction-after-refresh') ||
+              body.includes('revision-0 ')
+            )
+              throw Error('Stale search after equal-count edit');
+            // Use the app's no-match attachment scan without invoking deletion.
+            const retained = await measure('attachmentScan', () =>
+              db.messages
+                .filter(
+                  (row) =>
+                    !row.deleted &&
+                    !!row.file_hashes &&
+                    row.file_hashes.includes('absent-test-hash'),
+                )
+                .first(),
+            );
+            if (retained) throw Error('Unexpected attachment');
             return {
               timing,
               requests,

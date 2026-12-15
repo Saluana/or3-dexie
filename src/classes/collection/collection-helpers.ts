@@ -149,8 +149,7 @@ export function canPageFilter(
     !standardCores.has(ctx.table.db.core) ||
     !ctx.filter ||
     ctx.filter !== ctx.pageFilter ||
-    !ctx.isPrimKey ||
-    ctx.algorithm ||
+    (ctx.algorithm && ctx.algorithm !== ctx.batchAlgorithm) ||
     ctx.or ||
     ctx.unique ||
     ctx.valueMapper ||
@@ -159,11 +158,80 @@ export function canPageFilter(
     PSD.subscr ||
     PSD.trans?.explicit ||
     (ctx.limit !== Infinity &&
-      !(Number.isSafeInteger(ctx.limit) && ctx.limit >= 32))
+      !(Number.isSafeInteger(ctx.limit) && ctx.limit > 0))
   )
     return false;
+  // Only equality unions that can be split into distinct ranges. Leave
+  // more general cursor algorithms and stateful filters on their own path.
+  if (ctx.algorithm)
+    return (
+      ctx.limit === Infinity &&
+      !ctx.replayFilter &&
+      ctx.batchRanges?.length > 0 &&
+      ctx.batchRanges.every((range) => range.type === DBCoreRangeType.Equal)
+    );
+  if (!ctx.isPrimKey)
+    return (
+      ctx.range.type === DBCoreRangeType.Equal ||
+      (ctx.limit >= 16 && ctx.limit <= 8192)
+    );
   const path = ctx.table.core.schema.primaryKey.keyPath;
   return typeof path === 'string' && path.length > 0 && !path.includes('.');
+}
+
+// Read the requested prefix in one operation. If some rows fail the
+// predicate, advance over exactly that prefix, even across duplicate
+// index keys. Never invoke a user predicate a second time on the same row.
+function filterIndexRanges(
+  ctx: CollectionContext,
+  trans: DBCoreTransaction,
+  filter: Function
+) {
+  const core = ctx.table.core;
+  const index = getIndexOrStore(ctx, core.schema);
+  const reverse = ctx.dir === 'prev';
+  const ranges = ctx.algorithm ? ctx.batchRanges : [ctx.range];
+  const ordered = reverse ? ranges.slice().reverse() : ranges;
+  const matches = [];
+  const limit = ctx.limit;
+  function scan(i: number): Promise<any[]> {
+    const query = { index, range: ordered[i] };
+    const take = Math.min(8192, limit - matches.length);
+    return core
+      .query({
+        trans,
+        values: true,
+        limit: take,
+        direction: reverse ? 'prev' : undefined,
+        query,
+      })
+      .then(({ result }) => {
+        for (const value of result) if (filter({ value })) matches.push(value);
+        if (result.length === take && matches.length < limit) {
+          // Bound materialization for selective filters on very large ranges.
+          return core
+            .openCursor({ trans, values: true, reverse, unique: false, query })
+            .then((cursor) => {
+              if (!cursor) return;
+              let skip = true;
+              return cursor.start(() => {
+                if (skip) {
+                  skip = false;
+                  cursor.advance(take);
+                  return;
+                }
+                if (filter(cursor)) matches.push(cursor.value);
+                if (matches.length === limit) cursor.stop();
+                else cursor.continue();
+              });
+            });
+        }
+      })
+      .then(() =>
+        matches.length < limit && i + 1 < ordered.length ? scan(i + 1) : matches
+      );
+  }
+  return scan(0);
 }
 
 export function pageFilter(
@@ -186,6 +254,9 @@ export function pageFilter(
   const reverse = ctx.dir === 'prev';
   const filter = ctx.filter(),
     limit = ctx.limit;
+  if (!ctx.isPrimKey || ctx.algorithm) {
+    return filterIndexRanges(ctx, trans, filter);
+  }
   const { lower, upper, lowerOpen, upperOpen }: Partial<DBCoreKeyRange> =
     ctx.range === AnyRange ? {} : ctx.range;
   const copyKey = (key) =>
@@ -220,7 +291,7 @@ export function pageFilter(
           }
         }
         if (!more || count === limit) return countOnly ? count : output;
-        size = Math.min(size * 2, 512);
+        size = Math.min(Math.max(size * 2, 16), 512);
         return page(
           reverse
             ? createRange(stop, key, lowerOpen, true)

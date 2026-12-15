@@ -155,7 +155,8 @@ export class Collection implements ICollection {
     return this._read((trans) => {
       const ctx = this._ctx;
       const coreTable = ctx.table.core;
-      if (canPageFilter(ctx, trans)) return pageFilter(ctx, trans, true);
+      if (ctx.isPrimKey && !ctx.algorithm && canPageFilter(ctx, trans))
+        return pageFilter(ctx, trans, true);
       if (canBatch(ctx, 'count')) return batchRead(ctx, trans, 'count');
       if (isPlainKeyRange(ctx, true)) {
         // This is a plain key range. We can use the count() method if the index.

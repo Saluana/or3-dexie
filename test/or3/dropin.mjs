@@ -97,6 +97,161 @@ export default async function dropin(Stock, Fork) {
       expected.filter((_, i) => i % 2),
       'interleaved rows and caller mutation',
     );
+    const t = db.messages;
+    const order = () => t.orderBy('[thread_id+index+order_key+id]').toArray();
+    equal(await order(), rows, 'first full index query');
+    requests.length = 0;
+    equal(await order(), rows, 'fresh index page values');
+    equal(
+      requests.filter((x) => x === 'getAll').length,
+      4,
+      'secondary page count',
+    );
+    equal(
+      await t.orderBy('id').limit(256).toArray(),
+      rows,
+      'primary key pages',
+    );
+    const revised = expected.map((r, i) => ({
+      ...r,
+      index: i,
+      data: { text: 'revision ' + i },
+    }));
+    const changes = [];
+    const complete = [];
+    function onUpdate(diff, key, old) {
+      changes.push([key, old.data.text, diff['data.text']]);
+      this.onsuccess = (value) => complete.push(value.id);
+      return { viaHook: true };
+    }
+    t.hook('updating', onUpdate);
+    try {
+      requests.length = 0;
+      equal(
+        await t.bulkPut(revised, { allKeys: true }),
+        keys,
+        'allKeys follows input',
+      );
+      equal(
+        requests,
+        ['getAllKeys', ...Array(8).fill('getAll')],
+        'hook prefetch',
+      );
+      equal(
+        changes,
+        expected.map((r, i) => [r.id, r.data.text, revised[i].data.text]),
+        'hook old rows and diffs',
+      );
+      equal(complete, keys, 'hook success callbacks');
+      equal(
+        await order(),
+        revised.map((r) => ({ ...r, viaHook: true })),
+        'updated index order despite constant count',
+      );
+      const abort = await db
+        .transaction('rw', t, async () => {
+          requests.length = 0;
+          await t.bulkPut(rows);
+          equal(
+            requests,
+            Array(256).fill('get'),
+            'explicit transaction uses synchronous point requests',
+          );
+          throw Error('rollback');
+        })
+        .catch((e) => e.message);
+      equal(abort, 'rollback', 'explicit rollback after hooks');
+      equal(
+        (await order()).map((r) => r.id),
+        keys,
+        'rollback preserves order',
+      );
+    } finally {
+      t.hook.updating.unsubscribe(onUpdate);
+    }
+    // Insert a non-matching row between two matching primary keys, with
+    // the same number of matching index entries as the previous query.
+    await t.put({ id: id(12) + 'a', thread_id: 'other' });
+    equal(
+      (await order()).map((r) => r.id),
+      keys,
+      'sparse index fallback',
+    );
+    const filtered = t
+      .where('thread_id')
+      .anyOf(['t', 'other', 't'])
+      .and((r) => r.index % 2 === 0)
+      .filter((r) => r.index < 32);
+    const wanted = revised
+      .filter((r) => r.index % 2 === 0 && r.index < 32)
+      .map((r) => r.id)
+      .sort();
+    equal(
+      (await filtered.toArray()).map((r) => r.id),
+      wanted,
+      'ordered predicates',
+    );
+    equal(
+      (await filtered.reverse().toArray()).map((r) => r.id),
+      wanted.slice().reverse(),
+      'reverse predicates',
+    );
+    // The page ends halfway through duplicate index keys. Predicate
+    // invocations matter, including the cursor continuation after a miss.
+    for (const reverse of [false, true]) {
+      const visited = [];
+      const group = t.where('thread_id').equals('t');
+      const order = reverse ? rows.slice().reverse() : rows;
+      const page = await (reverse ? group.reverse() : group)
+        .filter((row) => {
+          visited.push(row.id);
+          return visited.length % 2 === 0;
+        })
+        .limit(51)
+        .toArray();
+      equal(
+        visited,
+        order.slice(0, 102).map((r) => r.id),
+        'exact predicate visits',
+      );
+      equal(
+        page.map((r) => r.id),
+        visited.filter((_, i) => i % 2 === 1),
+        'resume within duplicate index key',
+      );
+    }
+    const exhausted = await t
+      .where('thread_id')
+      .equals('t')
+      .filter(() => false)
+      .limit(256)
+      .toArray();
+    equal(exhausted, [], 'advance past last index row');
+    const failure = await t
+      .where('thread_id')
+      .equals('t')
+      .filter(() => {
+        throw Error('predicate failed');
+      })
+      .toArray()
+      .catch((e) => e.message);
+    equal(failure, 'predicate failed', 'filter rejection');
+    let calls = 0;
+    equal(
+      (
+        await t
+          .filter((r) => {
+            calls++;
+            return r.id === id(200);
+          })
+          .first()
+      ).id,
+      id(200),
+      'late first match',
+    );
+    equal(calls, 202, 'first stops at the match');
+    await t.delete(id(12) + 'a');
+    await t.bulkPut(rows);
   } finally {
     Object.assign(proto, originals);
   }

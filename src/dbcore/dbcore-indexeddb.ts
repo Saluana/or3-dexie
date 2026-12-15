@@ -19,6 +19,7 @@ import {
 } from '../functions/event-wrappers';
 import { PSD, wrap } from '../helpers/promise';
 import { getMaxKey } from '../functions/quirks';
+import { standardCores } from '../classes/dexie/generate-middleware-stacks';
 import { getKeyExtractor } from './get-key-extractor';
 
 export function arrayify<T>(arrayLike: {
@@ -135,14 +136,46 @@ export function createDBCore(
     return idbRange;
   }
 
-  // Read in ranges only if the interval contains no unrelated records.
-  // The probe and all value reads share one readonly transaction snapshot.
+  // Split a verified list of consecutive store entries at real key boundaries.
+  // Queue all pages in the current callback so there is no serial round trip
+  // between pages. A position map is needed only for shuffled or missing keys.
+  function readVerifiedPages(
+    store: IDBObjectStore,
+    found: IDBValidKey[],
+    result: any[],
+    resolve: (rows: any[]) => void,
+    reject: (error: any) => void,
+    position?: (key: IDBValidKey) => number,
+    size = 32
+  ) {
+    if (!found.length) return resolve(result);
+    let pending = Math.ceil(found.length / size);
+    const fail = eventRejectHandler(reject);
+    for (let start = 0; start < found.length; start += size) {
+      const end = Math.min(start + size, found.length);
+      const page = IdbKeyRange.bound(found[start], found[end - 1]);
+      const read = store.getAll(page, end - start);
+      read.onerror = fail;
+      read.onsuccess = () => {
+        const values = read.result;
+        for (let i = 0; i < values.length; ++i) {
+          const offset = start + i;
+          result[position ? position(found[offset]) : offset] = values[i];
+        }
+        if (!--pending) resolve(result);
+      };
+    }
+  }
+
+  // Probe and fetch under the same snapshot. In write transactions this
+  // requires an isolated operation with no intervening requests.
   function getDenseKeys(
     store: IDBObjectStore,
     keys: any[],
     result: any[],
     resolve: (result: any[]) => void,
-    reject: (error: any) => void
+    reject: (error: any) => void,
+    sparse?: () => void
   ): boolean {
     const n = keys.length;
     if (n < 32 || n >= 0xffffffff) return false;
@@ -205,6 +238,7 @@ export function createDBCore(
           found.length > n ||
           found.some((key) => position(key) === undefined)
         ) {
+          if (sparse) return sparse();
           // Use our captured keys even if the caller mutated the input.
           let pending = n;
           const point = (key: string | number, index: number) => {
@@ -220,28 +254,15 @@ export function createDBCore(
           return;
         }
         result.fill(undefined);
-        if (!found.length) return resolve(result);
-        // One multi-megabyte getAll can be slower than individual gets for
-        // message records. Queue small disjoint pages for string IDs in
-        // the same callback. Numeric intervals retain the single range.
-        const size = strings ? 32 : found.length;
-        let pending = Math.ceil(found.length / size);
-        for (let start = 0; start < found.length; start += size) {
-          const end = Math.min(start + size, found.length);
-          const page =
-            size >= found.length
-              ? range
-              : IdbKeyRange.bound(found[start], found[end - 1]);
-          const read = store.getAll(page, end - start);
-          read.onerror = eventRejectHandler(reject);
-          read.onsuccess = () => {
-            const values = read.result;
-            for (let i = 0; i < values.length; ++i) {
-              result[position(found[start + i])] = values[i];
-            }
-            if (!--pending) resolve(result);
-          };
-        }
+        readVerifiedPages(
+          store,
+          found,
+          result,
+          resolve,
+          reject,
+          position,
+          strings ? (sparse ? 64 : 32) : found.length
+        );
       } catch (err) {
         reject(err);
       }
@@ -464,6 +485,9 @@ export function createDBCore(
       });
     }
 
+    // A hint about the last result size, never a cache of keys or values.
+    // Small lookups stay on the direct path. Recheck every key on every read.
+    const largeIndexes = new Set<string>();
     function query(hasGetAll: boolean, hasIdb3Features: boolean) {
       return (request: DBCoreQueryRequest) => {
         return new Promise<DBCoreQueryResponse>((resolve, reject) => {
@@ -478,6 +502,72 @@ export function createDBCore(
           const idbKeyRange = makeIDBKeyRange(range);
           if (limit === 0) return resolve({ result: [] });
 
+          if (
+            hasGetAll &&
+            values &&
+            direction === 'next' &&
+            store.transaction.mode === 'readonly' &&
+            !PSD.subscr &&
+            !PSD.trans?.explicit &&
+            typeof source.getAllKeys === 'function'
+          ) {
+            const primaryPage =
+              index.isPrimaryKey &&
+              limit >= 256 &&
+              limit <= 4096 &&
+              Number.isInteger(limit);
+            const indexed =
+              !index.isPrimaryKey &&
+              !index.multiEntry &&
+              (limit === Infinity ||
+                (Number.isInteger(limit) && limit >= 256 && limit <= 16384)) &&
+              typeof store.keyPath === 'string' &&
+              !store.autoIncrement;
+            if (primaryPage || indexed) {
+              const finish = (rows: any[]) => resolve({ result: rows });
+              const direct = () => {
+                const read = source.getAll(idbKeyRange, nonInfinitLimit);
+                read.onerror = eventRejectHandler(reject);
+                read.onsuccess = () => {
+                  const rows = read.result;
+                  if (indexed) {
+                    if (rows.length >= 256 && rows.length <= 16384)
+                      largeIndexes.add(index.name);
+                    else largeIndexes.delete(index.name);
+                  }
+                  finish(rows);
+                };
+              };
+              if (indexed && !largeIndexes.has(index.name)) return direct();
+              // An index may have unrelated store rows between the matches.
+              // Bound the probe, then verify the store interval or read the
+              // original index. Never substitute primary-key order for index order.
+              const probe = source.getAllKeys(
+                idbKeyRange,
+                Math.min(limit, 16385)
+              );
+              probe.onerror = eventRejectHandler(reject);
+              probe.onsuccess = () => {
+                try {
+                  const keys = probe.result;
+                  const result = new Array(keys.length);
+                  if (primaryPage) {
+                    readVerifiedPages(store, keys, result, finish, reject);
+                  } else if (
+                    keys.length < 256 ||
+                    keys.length > 16384 ||
+                    typeof keys[0] !== 'string' ||
+                    !getDenseKeys(store, keys, result, finish, reject, direct)
+                  ) {
+                    direct();
+                  }
+                } catch (error) {
+                  reject(error);
+                }
+              };
+              return;
+            }
+          }
           // Use getAll/getAllKeys with direction option (IDB 3.0)
           // This is 2-5x faster than cursor iteration for reverse queries
           if (hasIdb3Features) {
@@ -525,7 +615,7 @@ export function createDBCore(
 
       mutate,
 
-      getMany({ trans, keys }) {
+      getMany({ trans, keys, cache }) {
         return new Promise<any[]>((resolve, reject) => {
           resolve = wrap(resolve);
           const store = (trans as IDBTransaction).objectStore(tableName);
@@ -533,7 +623,14 @@ export function createDBCore(
           const result = new Array(length);
           if (
             hasGetAll &&
-            (trans as IDBTransaction).mode === 'readonly' &&
+            // Preload old values for hooks only in private, temporary
+            // transactions. Explicit scopes may queue a write between a
+            // key probe and the reads and must issue point reads immediately.
+            ((trans as IDBTransaction).mode === 'readonly' ||
+              (cache === 'immutable' &&
+                PSD.trans?.idbtrans === trans &&
+                !PSD.trans.explicit &&
+                standardCores.has(PSD.trans.db.core))) &&
             !PSD.subscr &&
             typeof store.getAllKeys === 'function' &&
             getDenseKeys(store, keys, result, resolve, reject)
