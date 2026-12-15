@@ -7,13 +7,14 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage();
   const mode = process.argv[2] || 'checks';
-  if (mode === 'incremental' && !process.env.OR3_PREVIOUS)
-    throw Error('Set OR3_PREVIOUS to the modern bundle from 34824b77');
+  const previous = { incremental: '34824b77', journal: 'a98ec260' }[mode];
+  if (previous && !process.env.OR3_PREVIOUS)
+    throw Error('Set OR3_PREVIOUS to the modern bundle from ' + previous);
   const files = {
-    '/stock.mjs':
-      mode === 'incremental'
-        ? process.env.OR3_PREVIOUS
-        : 'node_modules/dexie/dist/modern/dexie.mjs',
+    '/stock.mjs': previous
+      ? process.env.OR3_PREVIOUS
+      : 'node_modules/dexie/dist/modern/dexie.mjs',
+    '/journal.mjs': 'journal.mjs',
     '/incremental.mjs': 'incremental.mjs',
     '/fork.mjs': process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
     '/bench.mjs': 'bench.mjs',
@@ -35,7 +36,7 @@ try {
     if (path === '/')
       return route.fulfill({
         contentType: 'text/html',
-        headers: ['io', 'bottlenecks', 'incremental'].includes(mode)
+        headers: ['io', 'bottlenecks', 'incremental', 'journal'].includes(mode)
           ? {
               'Cross-Origin-Opener-Policy': 'same-origin',
               'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -56,6 +57,7 @@ try {
   const [defaultRows, defaultRounds] = {
     io: [10000, 7],
     bottlenecks: [10000, 7],
+    journal: [10000, 7],
     scale: [10000, 7],
     readbench: [5000, 5],
     writebench: [3000, 5],
@@ -63,7 +65,7 @@ try {
   const results = await page.evaluate(
     async ({ mode, rows, rounds }) => {
       if (
-        ['io', 'bottlenecks', 'incremental'].includes(mode) &&
+        ['io', 'bottlenecks', 'incremental', 'journal'].includes(mode) &&
         !crossOriginIsolated
       )
         throw Error('IO benchmark needs high resolution timers');

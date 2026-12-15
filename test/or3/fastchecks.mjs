@@ -283,6 +283,155 @@ export default async function checks(Stock, Fast) {
         Object.isFrozen(own.__proto__),
       'own prototype-named data',
     );
+    await table.clear();
+    const base = rows.slice(0, 512);
+    await table.bulkPut(base);
+    const requested = await table.bulkGet([0, 1, 2, 2, 3, '3', 4, 1000]);
+    ok(
+      requested[2] !== requested[3] &&
+        requested[3].id === 2 &&
+        requested[5] === undefined &&
+        requested[6].id === 4 &&
+        requested[7] === undefined,
+      'ordered prefix with mismatches and misses',
+    );
+    const frozen = await table.snapshot();
+    const replacement = base.map((r) => ({ ...r, v: 1 })).reverse();
+    await table.bulkPut(replacement);
+    ok(
+      (await table.stats()).logged === 512 &&
+        (await table.stats()).pageCount === 2,
+      'permuted keys checkpoint',
+    );
+    ok(
+      (await table.toArray())[0].v === 1 && !frozen[0].v,
+      'replacement refreshes cached order',
+    );
+    const dup = base.map((r) => ({ ...r, v: 2 }));
+    dup[0] = { id: 1, v: 100 };
+    await table.bulkPut(dup);
+    ok(
+      (await table.stats()).logged === 1024 &&
+        (await table.get(0)).v === 1 &&
+        (await table.get(1)).v === 2,
+      'duplicate cannot replace missing row',
+    );
+    const changed = base.map((r) => ({ ...r, v: 3 }));
+    changed[0] = { id: '0', v: 3 };
+    await table.bulkPut(changed);
+    await table.close();
+    table = await open();
+    ok(
+      (await table.stats()).size === 513 &&
+        (await table.get(0)).v === 1 &&
+        (await table.get('0')).v === 3,
+      'substituted key retains omitted row through replay',
+    );
+    const current = await table.snapshot();
+    const newValues = current.map((x) => ({ ...x, v: 4 }));
+    let attempted = 0;
+    const originalAdd = store.add;
+    // Make two pages collide in IndexedDB after the clear was queued.
+    // Cancel the default error action to verify explicit atomic rollback.
+    store.add = function (entry) {
+      if (this.transaction.db.name !== physical)
+        return originalAdd.call(this, entry);
+      const req = originalAdd.call(this, { ...entry, seq: 10 });
+      ++attempted;
+      req.onerror = (e) => e.preventDefault();
+      return req;
+    };
+    try {
+      await rejects(
+        () => table.bulkPut(newValues),
+        'asynchronous second-page constraint failure',
+      );
+    } finally {
+      store.add = originalAdd;
+    }
+    ok(
+      attempted === 3 && (await table.snapshot()) === current,
+      'failed replacement keeps old snapshot',
+    );
+    await table.close();
+    table = await open();
+    ok(
+      JSON.stringify(await table.toArray()) === JSON.stringify(current),
+      'failed replacement retains all prior journal pages',
+    );
+    await table.bulkPut(newValues);
+    ok(
+      (await table.stats()).logged === 513 &&
+        (await table.toArray()).every((x) => x.v === 4),
+      'retry commits a full replacement',
+    );
+    await table.put({ id: 2, v: 6 });
+    ok(
+      (await table.toArray())[2].v === 6,
+      'partial overwrite refreshes sorted rows',
+    );
+    await table.delete(2);
+    ok((await table.toArray())[2].id === 3, 'delete refreshes sorted rows');
+    await table.clear();
+    const shared = { label: 'nested', n: BigInt(5), undef: undefined };
+    const graph = { id: 1, shared, ref: shared, arr: new Array(6) };
+    graph.arr[2] = shared;
+    graph.arr[4] = graph;
+    graph.arr.extra = shared;
+    await table.put(graph);
+    await table.snapshot();
+    const [a, b] = await table.bulkGet([1, 1]);
+    ok(
+      a.shared === a.ref &&
+        a.shared === a.arr[2] &&
+        a.arr.extra === a.ref &&
+        a.arr[4] === a,
+      'aliases and cycles',
+    );
+    ok(
+      !Object.hasOwn(a.arr, 0) &&
+        a.arr.length === 6 &&
+        Object.hasOwn(a.shared, 'undef') &&
+        a.shared.n === 5n,
+      'holes and primitives',
+    );
+    a.shared.n = 0;
+    ok(
+      b.shared.n === 5n && (await table.get(1)).ref.n === 5n,
+      'nested copies are independent',
+    );
+    const other = {
+      id: 2,
+      shared,
+      set: new Set([shared]),
+      date: new Date(0),
+      bytes: new Uint8Array([1, 2]),
+    };
+    await table.put(other);
+    const mixed = await table.get(2);
+    ok(
+      mixed.set.has(mixed.shared) &&
+        mixed.date.getTime() === 0 &&
+        mixed.bytes[1] === 2,
+      'built-in fallback preserves references',
+    );
+    await table.put({ id: 3, child: JSON.parse('{"__proto__":{"v":10}}') });
+    const child = (await table.get(3)).child;
+    ok(
+      Object.hasOwn(child, '__proto__') &&
+        child.__proto__.v === 10 &&
+        child.v === undefined,
+      'nested prototype-named field',
+    );
+    const chain = { id: 4 };
+    let cursor = chain;
+    for (let i = 0; i < 100; i++) cursor = cursor.next = { i };
+    cursor.root = chain;
+    await table.put(chain);
+    const deep = await table.get(4);
+    cursor = deep;
+    for (let i = 0; i < 100; i++) cursor = cursor.next;
+    ok(cursor.root === deep, 'deep graph fallback');
   } finally {
     proto.transaction = transaction;
     store.add = add;

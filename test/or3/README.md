@@ -21,7 +21,7 @@ npm run bench:bottlenecks --prefix test/or3
 
 The isolated npm install pins stock Dexie and Playwright Core. The comparison module comes from the freshly built `dist/modern/dexie.mjs`. To exercise the compatibility module, run `OR3_MODULE=../../dist/dexie.mjs npm test --prefix test/or3`. Module paths resolve from this test directory. The runner uses fresh browser profiles with synthetic IndexedDB data and a locally intercepted origin.
 
-The targeted tests include 513 collection and transaction assertions, 76 read checks, 22 write checks, 15 regressions, 34 resident checks, 66 count, grouping and snapshot checks and three cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
+The targeted tests include 513 collection and transaction assertions, 76 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks and three cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
 
 ## Standard tables
 
@@ -59,7 +59,9 @@ try {
 - Inside a transaction use the supplied handle exclusively, and await its operations. Waiting on the outer table or nesting another transaction on the same owner can deadlock. Staged changes are visible inside the transaction. Throw to discard them.
 - Each standalone put commits separately by default. Passing `{ groupCommit: true }` to `openResident` lets up to 4,096 consecutive pending puts share a commit. Passing `{ groupCommit: 'writes' }` also batches consecutive `put` and `bulkPut` calls together, and groups `delete` and `bulkDelete` separately. Each group fits up to 4,096 rows. A larger bulk call keeps its own atomic commit. Reads, explicit transactions, changes between puts and deletes, and other operations separate groups. The group shares storage success or failure. Awaiting each put separately still requires individual commits.
 - A Web Lock enforces one cooperating owner. Close it before switching tabs. Use a secure context with Web Locks. Direct access to the underlying `dexie-resident-v1:` database bypasses ownership and risks stale reads or lost changes.
-- Each write packs changes into pages of up to 256 rows and requests strict IndexedDB durability. The mirror changes after commit. Automatic checkpoints atomically compact the journal. Call `checkpoint()` for early compaction. Reopening replays up to 32 pages per request. Budget memory for the data, snapshots and result copies. Large values can exceed storage limits. Test this mode with disposable data first.
+- Each write packs changes into pages of up to 256 rows and requests strict IndexedDB durability. The mirror changes after commit. The private journal commits directly through one native transaction, using the existing storage format. Automatic checkpoints atomically compact the journal. A batch of at least 256 puts that contains every existing key exactly once and no other key also replaces the journal in that commit. Call `checkpoint()` for early compaction. Reopening replays up to 32 pages per request. Budget memory for the data, sorted keys, an array of ordered row references, snapshots and result copies. Large values can exceed storage limits. Test this mode with disposable data first.
+
+Mutable reads copy plain nested objects and arrays from the private mirror, preserving cycles and references within a row. They use the browser's structured clone algorithm for built-in objects and deep graphs. Each repeated ID in a bulk read gets its own independent copy.
 
 ### Repeated reads and grouped writes
 
@@ -87,5 +89,7 @@ try {
 [Round one](history/v1/RESULTS.md) measured collection operations. [Round two](history/v2/RESULTS.md) added the resident engine, committed writes, controls and reopening. These are the original experimental measurements before the TypeScript port. Each directory contains the raw samples. Results depend on the browser, hardware, record shape and transaction size. They do not establish a universal speedup.
 
 [Round three](history/v3/RESULTS.md) measures the four IndexedDB bottlenecks on the built fork. Use `npm run bench:bottlenecks` from this directory to generate `bottlenecks-10000.json`.
+
+[Round four](history/v4/RESULTS.md) compares the journal and mutable reads with the prior fork and repeats the stock comparison. The journal harness also opens the same database with each build to verify format compatibility in both directions.
 
 The original benchmark command writes fresh JSON and a local RESULTS.md alongside these scripts. It leaves the historical snapshots intact. From this directory, use `node run.mjs io`, `node run.mjs scale`, `node run.mjs readbench`, `node run.mjs writebench` or `node run.mjs bench` to repeat individual comparisons. Run `npm run report` to check the medians and regenerate the summary from the default datasets.

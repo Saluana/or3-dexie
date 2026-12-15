@@ -1,5 +1,5 @@
 // Optional single-owner table for datasets that fit in memory. Each commit
-// persists packed changes in Dexie first. The Map is a rebuildable projection.
+// persists packed changes in IndexedDB first. The Map is a rebuildable projection.
 import { Dexie } from './classes/dexie';
 import { cmp } from './functions/cmp';
 import { hasOwn } from './functions/utils';
@@ -33,25 +33,51 @@ function checkId<K extends ResidentRecord['id']>(id: K): K {
   return id;
 }
 
-// Internal records are plain data, never exposed to the caller. Copy the
-// common flat records directly. Clone a nested value graph as a whole.
-function copy<T>(row: T): T {
+// Flat rows need only a shallow copy. Only the private mirror is known
+// to contain data properties. Let structuredClone handle caller input.
+function copy<T>(row: T, stored = false): T {
   if (row === undefined) return undefined;
-  // The legacy build uses Object.assign for spreads. Preserve data properties
-  // named __proto__ as own properties in that build as well.
+  // Object.assign in the legacy build treats __proto__ as a setter.
   if (hasOwn(row, '__proto__')) return structuredClone(row);
   const out = { ...row };
   for (const field in out) {
     const value = out[field];
-    if (
-      (value !== null && typeof value === 'object') ||
-      typeof value === 'symbol' ||
-      typeof value === 'function'
-    ) {
+    if (value !== null && typeof value === 'object')
+      return stored ? copyGraph(row, out) : structuredClone(row);
+    if (typeof value === 'symbol' || typeof value === 'function')
       return structuredClone(row);
-    }
   }
   return out;
+}
+
+// Copy plain data graphs from the mirror, preserving cycles, shared
+// children and sparse arrays. Fall back for the entire graph on a built-in
+// or very deep value so references across that boundary stay intact.
+function copyGraph<T>(row: T, out: T): T {
+  const seen = new Map<object, object>();
+  seen.set(row as object, out as object);
+  function fill(source: any, target: any, depth: number): boolean {
+    for (const key of Object.keys(source)) {
+      const value = source[key];
+      if (key === '__proto__') return false;
+      if (value === null || typeof value !== 'object') {
+        target[key] = value;
+        continue;
+      }
+      let child = seen.get(value);
+      if (!child) {
+        if (depth >= 64) return false;
+        if (Array.isArray(value)) child = new Array(value.length);
+        else if (Object.getPrototypeOf(value) === Object.prototype) child = {};
+        else return false;
+        seen.set(value, child);
+        if (!fill(value, child, depth + 1)) return false;
+      }
+      target[key] = child;
+    }
+    return true;
+  }
+  return fill(row, out, 0) ? out : structuredClone(row);
 }
 function capture<T extends ResidentRecord>(row: T): T {
   if (row === null || typeof row !== 'object' || Array.isArray(row))
@@ -107,6 +133,62 @@ function immutable<T extends ResidentRecord>(
   return row as ResidentSnapshot<T>;
 }
 
+// A matching length alone is insufficient. A duplicate or an omitted key
+// must never discard an older value. Compare in insertion order for the
+// common case, then check exact membership for permuted inputs.
+function replacesAll<T extends ResidentRecord>(
+  rows: Map<T['id'], T>,
+  puts: T[]
+): boolean {
+  if (puts.length !== rows.size || puts.length < PAGE) return false;
+  const keys = rows.keys();
+  for (const row of puts) {
+    if (keys.next().value !== row.id) {
+      const ids = new Set(puts.map((item) => item.id));
+      if (ids.size !== rows.size) return false;
+      for (const item of puts) if (!rows.has(item.id)) return false;
+      return true;
+    }
+  }
+  return true;
+}
+
+// The private journal has no hooks, observers, or joined transactions.
+// Queue every page in one native transaction. Success is reported only
+// after IDBTransaction.complete, even when the last add has succeeded.
+function persist<T extends ResidentRecord>(
+  db: IDBDatabase,
+  reset: boolean,
+  entries: JournalPage<T>[]
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('journal', 'readwrite', { durability: 'strict' });
+    let error: unknown;
+    tx.oncomplete = () => resolve();
+    tx.onerror = (event) => {
+      // Even if an external error listener cancels the default action, a
+      // failed page must never leave the rest of the journal committed.
+      if (error) return;
+      error = (event.target as IDBRequest).error;
+      if (error && (error as DOMException).name !== 'AbortError') tx.abort();
+    };
+    tx.onabort = () =>
+      reject(
+        error || tx.error || new DOMException('Journal aborted', 'AbortError')
+      );
+    try {
+      const store = tx.objectStore('journal');
+      if (reset) store.clear();
+      for (const entry of entries) store.add(entry);
+    } catch (e) {
+      // A synchronous clone or quota failure can leave queued requests
+      // alive. Abort them before the next operation may use the mirror.
+      error = e;
+      tx.abort();
+    }
+  });
+}
+
 // The callback receives only transaction-local methods. Staged entries shadow
 // committed values. Nothing becomes visible outside until the commit resolves.
 function stage<T extends ResidentRecord>(base: Map<T['id'], T>) {
@@ -127,10 +209,10 @@ function stage<T extends ResidentRecord>(base: Map<T['id'], T>) {
   }
   const tx: ResidentTransaction<T> = {
     async get(id) {
-      return copy(lookup(id));
+      return copy(lookup(id), true);
     },
     async bulkGet(ids) {
-      return checkedList(ids, (id) => copy(lookup(id)));
+      return checkedList(ids, (id) => copy(lookup(id), true));
     },
     async put(record) {
       check();
@@ -168,7 +250,7 @@ function stage<T extends ResidentRecord>(base: Map<T['id'], T>) {
         if (row === undefined) all.delete(id);
         else all.set(id, row);
       });
-      return ordered(all).map((id) => copy(all.get(id)));
+      return ordered(all).map((id) => copy(all.get(id), true));
     },
   };
   return {
@@ -242,6 +324,14 @@ export async function openResident<
   const rows = new Map<T['id'], T>();
   const validated = new WeakSet<T>();
   let snapshot: readonly ResidentSnapshot<T>[];
+  let orderedRows: T[];
+  function inKeyOrder() {
+    if (!orderedRows) {
+      sorted ??= ordered(rows);
+      orderedRows = sorted.map((id) => rows.get(id));
+    }
+    return orderedRows;
+  }
   let sorted: T['id'][],
     closing = false,
     failed = false,
@@ -310,13 +400,15 @@ export async function openResident<
   ) {
     if (!clear && !force && !puts.length && !deletes.length) return;
     const count = puts.length + deletes.length;
+    const replacement = !clear && !deletes.length && replacesAll(rows, puts);
     const checkpoint =
       !clear &&
-      (force ||
+      (replacement ||
+        force ||
         pageCount - Math.ceil(rows.size / PAGE) >= 1024 ||
         (logged + count > Math.max(8192, 4 * rows.size) && logged > 0));
     let entries: JournalPage<T>[];
-    if (checkpoint) {
+    if (checkpoint && !replacement) {
       const next = new Map(rows);
       for (const row of puts) next.set(row.id, row);
       for (const id of deletes) next.delete(id);
@@ -324,14 +416,11 @@ export async function openResident<
     } else {
       entries = pages(puts, deletes);
     }
-    // Let bulk errors escape an explicit transaction so even a failure
-    // on a later page rolls back all earlier requests. Never join a caller's
-    // transaction: the projection advances only after a full commit.
-    await db.transaction('rw!', journal, async () => {
-      if (clear || checkpoint) await journal.clear();
-      if (entries.length) await journal.bulkAdd(entries);
-    });
-    if (clear || count) snapshot = undefined;
+    await persist(db.backendDB(), clear || checkpoint, entries);
+    if (clear || count) {
+      snapshot = undefined;
+      orderedRows = undefined;
+    }
     // Any unexpected projection failure after commit forces replay on reopen.
     try {
       if (clear) {
@@ -344,6 +433,16 @@ export async function openResident<
       }
       for (const id of deletes) rows.delete(id);
       if (deletes.length) sorted = undefined;
+      // A complete strictly ordered batch is already the sorted view.
+      // The batch array is private and detached from the caller.
+      if (
+        !deletes.length &&
+        puts.length >= PAGE &&
+        puts.length === rows.size &&
+        puts.every((row, i) => !i || cmp(puts[i - 1].id, row.id) < 0)
+      ) {
+        orderedRows = puts;
+      }
       if (checkpoint) ++checkpoints;
       logged = checkpoint ? rows.size : clear ? count : logged + count;
       pageCount = (clear || checkpoint ? 0 : pageCount) + entries.length;
@@ -377,16 +476,29 @@ export async function openResident<
   }
   return Object.freeze<ResidentTable<T>>({
     get(id) {
-      return schedule(() => copy(rows.get(checkId(id))));
+      return schedule(() => copy(rows.get(checkId(id)), true));
     },
     bulkGet(ids) {
       const keys = checkedList(ids, checkId);
-      return schedule(() => keys.map((id) => copy(rows.get(checkId(id)))));
+      return schedule(() => {
+        const result = new Array<T>(keys.length);
+        // Reuse a matching prefix without a Map lookup. Check every key
+        // before using its slot, including duplicates and mixed key types.
+        let i = 0;
+        if (orderedRows) {
+          const end = Math.min(keys.length, orderedRows.length);
+          while (i < end && keys[i] === orderedRows[i].id) {
+            result[i] = copy(orderedRows[i], true);
+            ++i;
+          }
+        }
+        for (; i < keys.length; ++i) result[i] = copy(rows.get(keys[i]), true);
+        return result;
+      });
     },
     toArray() {
       return schedule(() => {
-        sorted ??= ordered(rows);
-        return sorted.map((id) => copy(rows.get(id)));
+        return inKeyOrder().map((row) => copy(row, true));
       });
     },
     getSnapshot(id) {
@@ -395,18 +507,16 @@ export async function openResident<
     snapshot() {
       return schedule(() => {
         if (!snapshot) {
-          sorted ??= ordered(rows);
-          snapshot = Object.freeze(
-            sorted.map((id) => immutable(rows.get(id), validated))
-          );
+          const records = inKeyOrder();
+          for (const row of records) immutable(row, validated);
+          snapshot = Object.freeze(records) as readonly ResidentSnapshot<T>[];
         }
         return snapshot;
       });
     },
     each(visitor) {
       return schedule(() => {
-        sorted ??= ordered(rows);
-        for (const id of sorted) visitor(copy(rows.get(id)));
+        for (const row of inKeyOrder()) visitor(copy(row, true));
       });
     },
     async put(record) {
@@ -470,6 +580,7 @@ export async function openResident<
           rows.clear();
           sorted = undefined;
           snapshot = undefined;
+          orderedRows = undefined;
           await lifetime;
         });
       }
