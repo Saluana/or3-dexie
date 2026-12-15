@@ -54,11 +54,13 @@ export function canBatch(ctx: CollectionContext, kind: BatchKind): boolean {
   }
   if (ctx.algorithm) {
     if (ctx.algorithm !== ctx.batchAlgorithm || !ctx.justLimit) return false;
-    if (kind === 'count' && ctx.limit !== Infinity) return false;
+    if (kind === 'count' && ctx.limit < 1024) return false;
     return true;
   }
   if (!ctx.simpleOffset) return false;
-  if (kind === 'count') return ctx.limit === Infinity;
+  // Retain early cursor termination on short pages. For large pages
+  // count the indexed range once, then apply the offset and cap.
+  if (kind === 'count') return ctx.limit >= 1024;
   // Avoid materializing large skipped prefixes. Offset counts do not read rows.
   return (
     ctx.offset <= Math.min(1024, ctx.limit) &&
@@ -92,7 +94,8 @@ export function batchRead(
     );
     return Promise.all(counts).then((ns) => {
       const total = ns.reduce((a, b) => a + b, 0);
-      if (kind === 'count') return Math.max(0, total - ctx.offset);
+      if (kind === 'count')
+        return Math.min(ctx.limit, Math.max(0, total - ctx.offset));
       const keys = new Array(total);
       let start = 0;
       for (let i = 0; i < ns.length; ++i) {

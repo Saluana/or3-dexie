@@ -4,7 +4,7 @@ This fork builds on [Dexie.js](https://github.com/dexie/Dexie.js) 4.4.7. It adds
 
 The experimental [resident table](test/or3/README.md#resident-tables) stores a separate journal and keeps a working copy in memory. It requires one owner and enough memory for the data. The largest gains came from warm reads and grouped writes. Individual durable writes and reopening can be slower.
 
-[Build and test the fork](test/or3/README.md) · [Correctness findings](test/or3/BUGS.md) · [Original benchmark results](test/or3/history/v2/RESULTS.md)
+[Build and test the fork](test/or3/README.md) · [Correctness findings](test/or3/BUGS.md) · [Benchmark results](test/or3/history/v3/RESULTS.md)
 
 ## Upstream Dexie.js documentation
 

@@ -3,8 +3,9 @@ export interface ResidentRecord {
 }
 
 export interface ResidentOptions {
-  /** Pending consecutive puts can share a single atomic commit. Off by default. */
-  groupCommit?: boolean;
+  /** true groups consecutive puts. 'writes' also groups bulk puts and runs of deletes.
+   *  Operations in a group commit or fail together. Off by default. */
+  groupCommit?: boolean | 'writes';
 }
 
 export interface ResidentTransaction<T extends ResidentRecord> {
@@ -18,9 +19,18 @@ export interface ResidentTransaction<T extends ResidentRecord> {
   clear(): Promise<void>;
 }
 
+export type ResidentSnapshot<T> = T extends object
+  ? { readonly [K in keyof T]: ResidentSnapshot<T[K]> }
+  : T;
+
 export interface ResidentTable<
   T extends ResidentRecord,
 > extends ResidentTransaction<T> {
+  /** Immutable, shared snapshots of plain records and arrays. Mutable built-ins reject. */
+  getSnapshot(id: T['id']): Promise<ResidentSnapshot<T> | undefined>;
+  snapshot(): Promise<readonly ResidentSnapshot<T>[]>;
+  /** Visit independent copies in ascending key order. The callback is synchronous. */
+  each(visitor: (row: T) => void): Promise<void>;
   /** Use the supplied handle exclusively inside this callback. Throw to roll back. */
   transaction<R>(
     fn: (tx: ResidentTransaction<T>) => R | PromiseLike<R>

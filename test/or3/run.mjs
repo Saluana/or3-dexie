@@ -7,12 +7,20 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage();
   const mode = process.argv[2] || 'checks';
+  if (mode === 'incremental' && !process.env.OR3_PREVIOUS)
+    throw Error('Set OR3_PREVIOUS to the modern bundle from 34824b77');
   const files = {
-    '/stock.mjs': 'node_modules/dexie/dist/modern/dexie.mjs',
+    '/stock.mjs':
+      mode === 'incremental'
+        ? process.env.OR3_PREVIOUS
+        : 'node_modules/dexie/dist/modern/dexie.mjs',
+    '/incremental.mjs': 'incremental.mjs',
     '/fork.mjs': process.env.OR3_MODULE || '../../dist/modern/dexie.mjs',
     '/bench.mjs': 'bench.mjs',
     '/checks.mjs': 'checks.mjs',
     '/io.mjs': 'io.mjs',
+    '/bottlenecks.mjs': 'bottlenecks.mjs',
+    '/fastchecks.mjs': 'fastchecks.mjs',
     '/scale.mjs': 'scale.mjs',
     '/profile.mjs': 'profile.mjs',
     '/readbench.mjs': 'readbench.mjs',
@@ -27,13 +35,12 @@ try {
     if (path === '/')
       return route.fulfill({
         contentType: 'text/html',
-        headers:
-          mode === 'io'
-            ? {
-                'Cross-Origin-Opener-Policy': 'same-origin',
-                'Cross-Origin-Embedder-Policy': 'require-corp',
-              }
-            : {},
+        headers: ['io', 'bottlenecks', 'incremental'].includes(mode)
+          ? {
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'require-corp',
+            }
+          : {},
         body: '<!doctype html><title>Dexie lab</title>',
       });
     return files[path]
@@ -48,13 +55,17 @@ try {
   await page.goto('http://localhost/');
   const [defaultRows, defaultRounds] = {
     io: [10000, 7],
+    bottlenecks: [10000, 7],
     scale: [10000, 7],
     readbench: [5000, 5],
     writebench: [3000, 5],
   }[mode] || [30000, 5];
   const results = await page.evaluate(
     async ({ mode, rows, rounds }) => {
-      if (mode === 'io' && !crossOriginIsolated)
+      if (
+        ['io', 'bottlenecks', 'incremental'].includes(mode) &&
+        !crossOriginIsolated
+      )
         throw Error('IO benchmark needs high resolution timers');
       const { default: Stock } = await import('/stock.mjs');
       const { default: Fast } = await import('/fork.mjs');

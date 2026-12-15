@@ -7,6 +7,7 @@ import type {
   ResidentTable,
   ResidentTransaction,
   ResidentRecord,
+  ResidentSnapshot,
   ResidentOptions,
 } from './public/types/resident';
 import type { Table } from './public/types/table';
@@ -36,6 +37,9 @@ function checkId<K extends ResidentRecord['id']>(id: K): K {
 // common flat records directly. Clone a nested value graph as a whole.
 function copy<T>(row: T): T {
   if (row === undefined) return undefined;
+  // The legacy build uses Object.assign for spreads. Preserve data properties
+  // named __proto__ as own properties in that build as well.
+  if (hasOwn(row, '__proto__')) return structuredClone(row);
   const out = { ...row };
   for (const field in out) {
     const value = out[field];
@@ -52,7 +56,11 @@ function copy<T>(row: T): T {
 function capture<T extends ResidentRecord>(row: T): T {
   if (row === null || typeof row !== 'object' || Array.isArray(row))
     throw new TypeError('Expected a record with an id');
-  const value = copy(row);
+  // Object spread preserves symbol keys, whereas IndexedDB ignores them.
+  // Strip them before a mutable value can escape via a shared snapshot.
+  const value = Object.getOwnPropertySymbols(row).length
+    ? structuredClone(row)
+    : copy(row);
   if (!hasOwn(value, 'id')) throw new TypeError('Expected an own id');
   checkId(value.id);
   return value;
@@ -67,6 +75,36 @@ function pages<T extends ResidentRecord>(puts: T[], deletes: T['id'][]) {
 }
 function ordered<K extends ResidentRecord['id']>(rows: Map<K, unknown>) {
   return Array.from(rows.keys()).sort(cmp);
+}
+
+// Freeze only private, already cloned rows. Freezing a Date, Map or view
+// leaves its contents mutable, so never share these through a snapshot.
+// Iterative traversal handles cycles and shared references. Only a fully
+// validated root goes into the cache, even if validation failed partway.
+function immutable<T extends ResidentRecord>(
+  row: T,
+  validated: WeakSet<T>
+): ResidentSnapshot<T> {
+  if (row === undefined) return undefined;
+  if (!validated.has(row)) {
+    const pending: object[] = [row];
+    const visited = new WeakSet<object>();
+    while (pending.length) {
+      const obj = pending.pop();
+      if (visited.has(obj)) continue;
+      visited.add(obj);
+      const proto = Object.getPrototypeOf(obj);
+      if (!Array.isArray(obj) && proto !== Object.prototype && proto !== null)
+        throw new TypeError('Snapshots require plain objects and arrays');
+      for (const key of Object.keys(obj)) {
+        const child = obj[key];
+        if (child !== null && typeof child === 'object') pending.push(child);
+      }
+      Object.freeze(obj);
+    }
+    validated.add(row);
+  }
+  return row as ResidentSnapshot<T>;
 }
 
 // The callback receives only transaction-local methods. Staged entries shadow
@@ -202,6 +240,8 @@ export async function openResident<
     throw e;
   }
   const rows = new Map<T['id'], T>();
+  const validated = new WeakSet<T>();
+  let snapshot: readonly ResidentSnapshot<T>[];
   let sorted: T['id'][],
     closing = false,
     failed = false,
@@ -246,10 +286,10 @@ export async function openResident<
     throw e;
   }
 
-  type Batch = { rows: T[]; done?: Promise<void> };
+  type Batch = { puts: T[]; deletes: T['id'][]; done?: Promise<void> };
   let pending: Batch;
   function schedule<R>(op: () => R | PromiseLike<R>): Promise<R> {
-    // Reads and different operations are ordering barriers for grouped puts.
+    // Any independently scheduled operation is a barrier for pending writes.
     pending = undefined;
     if (closing || failed) return Promise.reject(new Error('Table closed'));
     const run = tail.then(() => {
@@ -291,6 +331,7 @@ export async function openResident<
       if (clear || checkpoint) await journal.clear();
       if (entries.length) await journal.bulkAdd(entries);
     });
+    if (clear || count) snapshot = undefined;
     // Any unexpected projection failure after commit forces replay on reopen.
     try {
       if (clear) {
@@ -311,6 +352,29 @@ export async function openResident<
       throw e;
     }
   }
+  // Keep an entire bulk call in one commit, including calls that exceed
+  // the group cap. Never combine puts with deletes or cross a read barrier.
+  function enqueue(puts: T[], deletes: T['id'][]): Promise<void> {
+    if (closing || failed) return Promise.reject(new Error('Table closed'));
+    const size = puts.length + deletes.length;
+    if (!size || size >= 4096) return schedule(() => commit(puts, deletes));
+    if (
+      !pending ||
+      !!pending.puts.length !== !!puts.length ||
+      pending.puts.length + pending.deletes.length + size > 4096
+    ) {
+      const batch: Batch = { puts, deletes };
+      batch.done = schedule(() => {
+        if (pending === batch) pending = undefined;
+        return commit(batch.puts, batch.deletes);
+      });
+      pending = batch;
+    } else {
+      for (const row of puts) pending.puts.push(row);
+      for (const id of deletes) pending.deletes.push(id);
+    }
+    return pending.done;
+  }
   return Object.freeze<ResidentTable<T>>({
     get(id) {
       return schedule(() => copy(rows.get(checkId(id))));
@@ -325,39 +389,49 @@ export async function openResident<
         return sorted.map((id) => copy(rows.get(id)));
       });
     },
+    getSnapshot(id) {
+      return schedule(() => immutable(rows.get(checkId(id)), validated));
+    },
+    snapshot() {
+      return schedule(() => {
+        if (!snapshot) {
+          sorted ??= ordered(rows);
+          snapshot = Object.freeze(
+            sorted.map((id) => immutable(rows.get(id), validated))
+          );
+        }
+        return snapshot;
+      });
+    },
+    each(visitor) {
+      return schedule(() => {
+        sorted ??= ordered(rows);
+        for (const id of sorted) visitor(copy(rows.get(id)));
+      });
+    },
     async put(record) {
       const value = capture(record);
-      if (!groupCommit) {
-        await schedule(() => commit([value]));
-      } else {
-        if (closing || failed) throw new Error('Table closed');
-        // Group only consecutive puts that have not started. The group
-        // shares one atomic failure boundary. No early acknowledgements.
-        if (!pending || pending.rows.length >= 4096) {
-          const batch: Batch = { rows: [] };
-          batch.done = schedule(() => {
-            if (pending === batch) pending = undefined;
-            return commit(batch.rows);
-          });
-          pending = batch;
-        }
-        pending.rows.push(value);
-        await pending.done;
-      }
+      if (groupCommit) await enqueue([value], []);
+      else await schedule(() => commit([value]));
       return value.id;
     },
     async bulkPut(records) {
       const values = checkedList(records, capture);
-      await schedule(() => commit(values));
-      return values[values.length - 1]?.id;
+      // The pending group may grow after this call returns its promise.
+      const last = values[values.length - 1]?.id;
+      if (groupCommit === 'writes') await enqueue(values, []);
+      else await schedule(() => commit(values));
+      return last;
     },
     async delete(id) {
       checkId(id);
-      await schedule(() => commit([], [id]));
+      if (groupCommit === 'writes') await enqueue([], [id]);
+      else await schedule(() => commit([], [id]));
     },
     async bulkDelete(ids) {
       const keys = checkedList(ids, checkId);
-      await schedule(() => commit([], keys));
+      if (groupCommit === 'writes') await enqueue([], keys);
+      else await schedule(() => commit([], keys));
     },
     clear() {
       return schedule(() => commit([], [], true));
@@ -395,6 +469,7 @@ export async function openResident<
           invalidate();
           rows.clear();
           sorted = undefined;
+          snapshot = undefined;
           await lifetime;
         });
       }

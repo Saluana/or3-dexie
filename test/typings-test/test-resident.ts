@@ -6,11 +6,14 @@ interface Message {
 }
 
 async function testResident() {
-  const table: ResidentTable<Message> = await openResident<Message>('messages', {
-    groupCommit: true,
-  });
+  const table: ResidentTable<Message> = await openResident<Message>(
+    'messages',
+    {
+      groupCommit: 'writes',
+    }
+  );
   const id: number = await table.put({ id: 1, text: 'hello' });
-  const found: Message | undefined = await table.transaction(async tx => {
+  const found: Message | undefined = await table.transaction(async (tx) => {
     const [row] = await tx.bulkGet([id]);
     return row;
   });
@@ -18,5 +21,16 @@ async function testResident() {
   await table.get('1');
   // @ts-expect-error Values must match Message.
   await table.bulkPut([{ id }]);
+  await table.each((row) => {
+    row.text = 'copy';
+  });
+  const snapshot = await table.snapshot();
+  // @ts-expect-error Snapshot arrays are read-only.
+  snapshot.pop();
+  const saved = await table.getSnapshot(id);
+  if (saved) {
+    // @ts-expect-error Shared records are read-only.
+    saved.text = 'changed';
+  }
   await table.close();
 }
