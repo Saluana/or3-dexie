@@ -1,0 +1,436 @@
+{
+  "disk": true,
+  "chromium": "156.0.8078.79",
+  "threads": 1000,
+  "rounds": 6,
+  "runs": [
+    {
+      "variant": "stock",
+      "round": 0,
+      "timing": {
+        "seed": 2945.0999999996275,
+        "searchSource": 760.7999999998137,
+        "searchIndex": 320.90000000037253,
+        "sidebar": 15.299999999813735,
+        "family": 3.099999999627471,
+        "recent": 2.640000000037253,
+        "filter": 19.533333333209157,
+        "short": 0.75,
+        "long": 222.15000000037253,
+        "bulkGet": 48.333333333333336,
+        "bulkPut": 220.64999999990687,
+        "turn": 5.962500000023283
+      },
+      "requests": {
+        "seed": {
+          "put": 15991,
+          "transaction": 12,
+          "get": 15991
+        },
+        "searchAndSidebar": {
+          "transaction": 89,
+          "getAll": 86,
+          "get": 3,
+          "getAllKeys": 3
+        },
+        "open": {
+          "transaction": 2,
+          "get": 1
+        },
+        "recent": {
+          "transaction": 5,
+          "openCursor": 5,
+          "continue": 250
+        },
+        "filter": {
+          "transaction": 3,
+          "openCursor": 3,
+          "continue": 3000
+        },
+        "short": {
+          "transaction": 10,
+          "getAll": 10
+        },
+        "long": {
+          "transaction": 2,
+          "getAll": 2
+        },
+        "bulkGet": {
+          "transaction": 3,
+          "get": 3000
+        },
+        "bulkPut": {
+          "transaction": 2,
+          "get": 2000,
+          "put": 2000
+        },
+        "turn": {
+          "transaction": 8,
+          "get": 48,
+          "getAll": 16,
+          "put": 32
+        },
+        "verify": {
+          "transaction": 1,
+          "getAll": 1
+        }
+      },
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 0,
+      "timing": {
+        "seed": 2586.7000000001863,
+        "searchSource": 719.2000000001863,
+        "searchIndex": 285.29999999981374,
+        "sidebar": 15.399999999441206,
+        "family": 3.3999999994412065,
+        "recent": 2.3400000000372527,
+        "filter": 6.233333333084981,
+        "short": 0.4900000000372529,
+        "long": 215.89999999990687,
+        "bulkGet": 19.90000000006209,
+        "bulkPut": 277.34999999962747,
+        "turn": 7.612499999930151
+      },
+      "requests": {
+        "seed": {
+          "put": 15991,
+          "transaction": 12,
+          "get": 15991
+        },
+        "searchAndSidebar": {
+          "transaction": 89,
+          "getAll": 86,
+          "get": 3,
+          "getAllKeys": 3
+        },
+        "open": {
+          "transaction": 2,
+          "get": 1
+        },
+        "recent": {
+          "transaction": 5,
+          "openCursor": 5,
+          "continue": 250
+        },
+        "filter": {
+          "transaction": 3,
+          "getAll": 6
+        },
+        "short": {
+          "transaction": 10,
+          "getAll": 10
+        },
+        "long": {
+          "transaction": 2,
+          "getAll": 2
+        },
+        "bulkGet": {
+          "transaction": 3,
+          "getAllKeys": 3,
+          "getAll": 96
+        },
+        "bulkPut": {
+          "transaction": 2,
+          "get": 2000,
+          "put": 2000
+        },
+        "turn": {
+          "transaction": 8,
+          "get": 48,
+          "getAll": 16,
+          "put": 32
+        },
+        "verify": {
+          "transaction": 1,
+          "getAll": 1
+        }
+      },
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 1,
+      "timing": {
+        "seed": 2653.7999999998137,
+        "searchSource": 683.7999999998137,
+        "searchIndex": 316.5,
+        "sidebar": 15.200000000186265,
+        "family": 2.7999999998137355,
+        "recent": 2.780000000074506,
+        "filter": 8.13333333314707,
+        "short": 0.590000000037253,
+        "long": 204.25,
+        "bulkGet": 18.333333333333332,
+        "bulkPut": 228.25,
+        "turn": 4.837499999906868
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 1,
+      "timing": {
+        "seed": 3504.5,
+        "searchSource": 565.7999999998137,
+        "searchIndex": 309.70000000018626,
+        "sidebar": 11.600000000558794,
+        "family": 2.1000000005587935,
+        "recent": 2.140000000037253,
+        "filter": 23.63333333345751,
+        "short": 1.2399999999441207,
+        "long": 186.45000000018626,
+        "bulkGet": 28.299999999813735,
+        "bulkPut": 228.75,
+        "turn": 4.349999999976717
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 2,
+      "timing": {
+        "seed": 2852.7000000001863,
+        "searchSource": 755.7999999998137,
+        "searchIndex": 318.5,
+        "sidebar": 17.100000000558794,
+        "family": 3.1000000005587935,
+        "recent": 3.459999999962747,
+        "filter": 18.533333333209157,
+        "short": 0.3900000000372529,
+        "long": 186.04999999981374,
+        "bulkGet": 57.599999999937914,
+        "bulkPut": 218.14999999990687,
+        "turn": 44.925000000046566
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 2,
+      "timing": {
+        "seed": 2435.5,
+        "searchSource": 605.8999999994412,
+        "searchIndex": 295.09999999962747,
+        "sidebar": 24.600000000558794,
+        "family": 2.699999999254942,
+        "recent": 2.919999999925494,
+        "filter": 6.7333333333954215,
+        "short": 0.5799999999813735,
+        "long": 166,
+        "bulkGet": 20.800000000124175,
+        "bulkPut": 273.5,
+        "turn": 5.949999999953434
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 3,
+      "timing": {
+        "seed": 2695,
+        "searchSource": 639.1999999992549,
+        "searchIndex": 323.5,
+        "sidebar": 20.800000000745058,
+        "family": 2.5,
+        "recent": 2.139999999850988,
+        "filter": 8.733333333395422,
+        "short": 0.4199999999254942,
+        "long": 164.45000000018626,
+        "bulkGet": 32.36666666654249,
+        "bulkPut": 239.10000000009313,
+        "turn": 4.175000000046566
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 3,
+      "timing": {
+        "seed": 2638.2999999998137,
+        "searchSource": 777.3999999994412,
+        "searchIndex": 359.79999999981374,
+        "sidebar": 13.600000000558794,
+        "family": 2.7999999998137355,
+        "recent": 2.859999999962747,
+        "filter": 19.59999999993791,
+        "short": 0.6,
+        "long": 159.95000000018626,
+        "bulkGet": 30.40000000006209,
+        "bulkPut": 235.29999999981374,
+        "turn": 5.099999999976717
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 4,
+      "timing": {
+        "seed": 2667.399999999441,
+        "searchSource": 598.9000000003725,
+        "searchIndex": 272,
+        "sidebar": 18.09999999962747,
+        "family": 2.599999999627471,
+        "recent": 3.2,
+        "filter": 19,
+        "short": 0.45,
+        "long": 244.75,
+        "bulkGet": 39.93333333327124,
+        "bulkPut": 217.85000000009313,
+        "turn": 4.950000000069849
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 4,
+      "timing": {
+        "seed": 2490.2999999998137,
+        "searchSource": 574.6000000005588,
+        "searchIndex": 344.40000000037253,
+        "sidebar": 14,
+        "family": 2.5,
+        "recent": 3.0200000001117586,
+        "filter": 6.399999999751647,
+        "short": 0.5299999999813736,
+        "long": 203.95000000018626,
+        "bulkGet": 30.299999999813735,
+        "bulkPut": 283.14999999990687,
+        "turn": 6.212500000023283
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 5,
+      "timing": {
+        "seed": 2479.0999999996275,
+        "searchSource": 659.5999999996275,
+        "searchIndex": 318.29999999981374,
+        "sidebar": 12.399999999441206,
+        "family": 1.900000000372529,
+        "recent": 3.219999999925494,
+        "filter": 8.166666666666666,
+        "short": 0.6200000000186264,
+        "long": 155.45000000018626,
+        "bulkGet": 35.53333333320916,
+        "bulkPut": 246.1999999997206,
+        "turn": 13.675000000046566
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 5,
+      "timing": {
+        "seed": 2613,
+        "searchSource": 553.7999999998137,
+        "searchIndex": 300.29999999981374,
+        "sidebar": 10.799999999813735,
+        "family": 1.900000000372529,
+        "recent": 2.4800000000745057,
+        "filter": 16.40000000006209,
+        "short": 0.55,
+        "long": 154.64999999990687,
+        "bulkGet": 31,
+        "bulkPut": 236,
+        "turn": 4.012499999953434
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "stock",
+      "round": 6,
+      "timing": {
+        "seed": 2967.100000000559,
+        "searchSource": 853.6999999992549,
+        "searchIndex": 313.8999999994412,
+        "sidebar": 10.099999999627471,
+        "family": 3.2000000001862645,
+        "recent": 2.6,
+        "filter": 19.433333333271246,
+        "short": 0.47000000001862646,
+        "long": 161.04999999981374,
+        "bulkGet": 56.56666666672876,
+        "bulkPut": 253.04999999981374,
+        "turn": 5.137499999953434
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    },
+    {
+      "variant": "fork",
+      "round": 6,
+      "timing": {
+        "seed": 3239.300000000745,
+        "searchSource": 651.5,
+        "searchIndex": 343.8999999994412,
+        "sidebar": 15,
+        "family": 3.5,
+        "recent": 3.359999999962747,
+        "filter": 6.3666666668529315,
+        "short": 0.45,
+        "long": 230.20000000018626,
+        "bulkGet": 28.166666666666668,
+        "bulkPut": 264.85000000009313,
+        "turn": 5.012500000069849
+      },
+      "requests": {},
+      "digest": 1839979504,
+      "messages": 14990,
+      "sidebar": 50,
+      "family": 2
+    }
+  ]
+}

@@ -135,8 +135,8 @@ export function createDBCore(
     return idbRange;
   }
 
-  // Read a batch in two requests when the interval contains only requested
-  // records. Never fetch unrelated values. Both requests see one snapshot.
+  // Read in ranges only if the interval contains no unrelated records.
+  // The probe and all value reads share one readonly transaction snapshot.
   function getDenseKeys(
     store: IDBObjectStore,
     keys: any[],
@@ -221,15 +221,27 @@ export function createDBCore(
         }
         result.fill(undefined);
         if (!found.length) return resolve(result);
-        const read = store.getAll(range, n);
-        read.onerror = eventRejectHandler(reject);
-        read.onsuccess = () => {
-          const values = read.result;
-          for (let i = 0; i < found.length; ++i) {
-            result[position(found[i])] = values[i];
-          }
-          resolve(result);
-        };
+        // One multi-megabyte getAll can be slower than individual gets for
+        // message records. Queue small disjoint pages for string IDs in
+        // the same callback. Numeric intervals retain the single range.
+        const size = strings ? 32 : found.length;
+        let pending = Math.ceil(found.length / size);
+        for (let start = 0; start < found.length; start += size) {
+          const end = Math.min(start + size, found.length);
+          const page =
+            size >= found.length
+              ? range
+              : IdbKeyRange.bound(found[start], found[end - 1]);
+          const read = store.getAll(page, end - start);
+          read.onerror = eventRejectHandler(reject);
+          read.onsuccess = () => {
+            const values = read.result;
+            for (let i = 0; i < values.length; ++i) {
+              result[position(found[start + i])] = values[i];
+            }
+            if (!--pending) resolve(result);
+          };
+        }
       } catch (err) {
         reject(err);
       }

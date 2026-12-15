@@ -61,7 +61,25 @@ export default async function dropin(Stock, Fork) {
   }
   try {
     equal(await db.messages.bulkGet(keys), expected, 'shuffled string IDs');
+    equal(
+      requests,
+      ['getAllKeys', ...Array(8).fill('getAll')],
+      'disjoint string pages',
+    );
+    requests.length = 0;
+    const interval = rows.slice(0, 32);
+    equal(
+      await db.messages.bulkGet(interval.map((r) => r.id)),
+      interval,
+      'one full page',
+    );
     equal(requests, ['getAllKeys', 'getAll'], 'bounded native read');
+    const tail = rows.slice(0, 65).reverse();
+    equal(
+      await db.messages.bulkGet(tail.map((r) => r.id)),
+      tail,
+      'one record on last page',
+    );
     const missing = [...keys, id(999)];
     equal(
       (await db.messages.bulkGet(missing)).at(-1),

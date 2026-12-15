@@ -2,6 +2,8 @@
 
 These experiments build from TypeScript on top of upstream commit `c293506814563ee55b5b2f5075370f271c7af87e`. The same source builds the standard, modern, and UMD bundles. The version remains 4.4.7. Load only one Dexie build per application because the package wrapper shares a singleton.
 
+[OR3 Chat timings and native request counts](history/v7/RESULTS.md) compare the drop-in build to stock Dexie in Chromium.
+
 ## Defaults
 
 The installed package uses the standard Dexie constructor, schema, table methods and transaction boundaries. IndexedDB holds one native record per row. The package test installs a fresh tarball offline, checks CommonJS and ESM exports against stock and compiles a TypeScript application. The browser test alternates stock and fork on the same database, aborts an independent write, interleaves a raw writer, verifies atomic outbox capture, and reopens a schema upgrade with stock Dexie.
@@ -39,7 +41,7 @@ npm run bench:defaults --prefix test/or3
 
 The isolated npm install pins stock Dexie and Playwright Core. The comparison module comes from the freshly built `dist/modern/dexie.mjs`. To exercise the compatibility module, run `OR3_MODULE=../../dist/dexie.mjs npm test --prefix test/or3`. Module paths resolve from this test directory. The runner uses fresh browser profiles with synthetic IndexedDB data and a locally intercepted origin.
 
-The targeted tests include 16 drop-in checks, 513 collection and transaction assertions, 79 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks, 35 automatic default checks and six cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
+The targeted tests include 19 drop-in checks, 513 collection and transaction assertions, 79 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks, 35 automatic default checks and six cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
 
 ## Standard tables
 
@@ -47,7 +49,7 @@ Use the usual Dexie API to keep your existing schema. The core changes include t
 
 - Small equality sets and disjoint ranges use ordered bulk reads and native counts. Eligible offset pages bound the extra prefix. For simple offsets and supported disjoint ranges, counts with a limit of at least 1,024 use native counts and apply the cap in JavaScript. This may scan additional index entries for very broad ranges. Complex filters and subscriptions retain cursor fallbacks.
 - Range preparation sorts once and merges overlapping intervals. Large array removals use a membership set. Primary-key filters can read up to 512 rows at a time.
-- Dense integer and unique string bulk reads verify the interval with a key probe before fetching values. Sparse batches can cost one extra bounded key probe. Point modifications can skip a redundant key lookup.
+- Dense integer and unique string bulk reads verify the interval with a key probe before fetching values. The string path fetches up to 32 records per page in the same read transaction. Sparse batches can cost one extra bounded key probe. Point modifications can skip a redundant key lookup.
 - Eligible ordered bulk deletes check the complete stored key sequence in the same write transaction before deleting a range. This protects intervening records, including fractional keys. Sparse lists can incur an extra read.
 - Cursor positions and duplicate tracking belong to each execution. Mixed keys keep their IndexedDB identities. Bulk update errors preserve input positions. Extensions relying on private collection callbacks need compatibility testing.
 

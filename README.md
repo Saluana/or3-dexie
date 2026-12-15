@@ -23,7 +23,7 @@ From your application, run `bun add /path/to/dexie-4.4.7.tgz` or `npm install /p
 
 The fork batches eligible range queries and dense reads, checks bulk deletes, and avoids redundant requests. Independent writes keep their own commit boundaries. Use ordinary Dexie transactions for atomic updates. The experimental packed and resident stores have different ownership and storage requirements and are confined to test builds. Their benchmark results do not apply to this package.
 
-[Compatibility and tests](test/or3/README.md#defaults) · [Optimizations](test/or3/README.md#standard-tables) · [Correctness findings](test/or3/BUGS.md)
+[OR3 Chat profile](test/or3/history/v7/RESULTS.md) · [Compatibility and tests](test/or3/README.md#defaults) · [Optimizations](test/or3/README.md#standard-tables) · [Correctness findings](test/or3/BUGS.md)
 
 ## Upstream Dexie.js documentation
 
