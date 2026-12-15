@@ -1,0 +1,201 @@
+{
+  "chromium": "156.0.8078.79",
+  "samples": [
+    {
+      "round": 0,
+      "nativeRead": 211.20000000018626,
+      "copy": 66.5,
+      "nativeWrite": 243.5
+    },
+    {
+      "round": 1,
+      "nativeRead": 148.59999999962747,
+      "copy": 64.70000000018626,
+      "nativeWrite": 327.29999999981374
+    },
+    {
+      "round": 2,
+      "nativeRead": 172.90000000037253,
+      "copy": 30.5,
+      "nativeWrite": 266.29999999981374
+    },
+    {
+      "round": 3,
+      "nativeRead": 170.3999999994412,
+      "copy": 99.6000000005588,
+      "nativeWrite": 227.8999999994412
+    },
+    {
+      "round": 4,
+      "nativeRead": 184.79999999981374,
+      "copy": 190.30000000074506,
+      "nativeWrite": 252.79999999981374
+    },
+    {
+      "round": 5,
+      "nativeRead": 185.79999999981374,
+      "copy": 89.40000000037253,
+      "nativeWrite": 241.5
+    },
+    {
+      "round": 6,
+      "nativeRead": 215.20000000018626,
+      "copy": 29.600000000558794,
+      "nativeWrite": 241.79999999981374
+    },
+    {
+      "round": 7,
+      "nativeRead": 230.29999999981374,
+      "copy": 33.799999999813735,
+      "nativeWrite": 277.90000000037253
+    },
+    {
+      "round": 8,
+      "nativeRead": 166.20000000018626,
+      "copy": 40.89999999944121,
+      "nativeWrite": 230.20000000018626
+    }
+  ],
+  "indexes": [
+    {
+      "name": "[data.type+data.executionState]",
+      "keyPath": [
+        "data.type",
+        "data.executionState"
+      ],
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "[thread_id+index+order_key+id]",
+      "keyPath": [
+        "thread_id",
+        "index",
+        "order_key",
+        "id"
+      ],
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "[thread_id+index+order_key]",
+      "keyPath": [
+        "thread_id",
+        "index",
+        "order_key"
+      ],
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "[thread_id+index]",
+      "keyPath": [
+        "thread_id",
+        "index"
+      ],
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "clock",
+      "keyPath": "clock",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "created_at",
+      "keyPath": "created_at",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "data.type",
+      "keyPath": "data.type",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "deleted",
+      "keyPath": "deleted",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "index",
+      "keyPath": "index",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "role",
+      "keyPath": "role",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "stream_id",
+      "keyPath": "stream_id",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "thread_id",
+      "keyPath": "thread_id",
+      "multiEntry": false,
+      "unique": false
+    },
+    {
+      "name": "updated_at",
+      "keyPath": "updated_at",
+      "multiEntry": false,
+      "unique": false
+    }
+  ],
+  "comparisons": [
+    {
+      "round": 0,
+      "indexed": 196.79999999981374,
+      "primary": 131.79999999981374
+    },
+    {
+      "round": 1,
+      "primary": 132,
+      "indexed": 232.79999999981374
+    },
+    {
+      "round": 2,
+      "indexed": 213.70000000018626,
+      "primary": 89.1000000005588
+    },
+    {
+      "round": 3,
+      "primary": 133.79999999981374,
+      "indexed": 206.3999999994412
+    },
+    {
+      "round": 4,
+      "indexed": 277.6000000005588,
+      "primary": 81.40000000037253
+    },
+    {
+      "round": 5,
+      "primary": 109.70000000018626,
+      "indexed": 203
+    },
+    {
+      "round": 6,
+      "indexed": 231.79999999981374,
+      "primary": 99.90000000037253
+    },
+    {
+      "round": 7,
+      "primary": 78.6000000005588,
+      "indexed": 198.79999999981374
+    },
+    {
+      "round": 8,
+      "indexed": 250.8999999994412,
+      "primary": 113
+    }
+  ]
+}

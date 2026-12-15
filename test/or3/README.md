@@ -2,7 +2,7 @@
 
 These experiments build from TypeScript on top of upstream commit `c293506814563ee55b5b2f5075370f271c7af87e`. The same source builds the standard, modern, and UMD bundles. The version remains 4.4.7. Load only one Dexie build per application because the package wrapper shares a singleton.
 
-[OR3 Chat timings and native request counts](history/v8/RESULTS.md) compare the drop-in build to stock Dexie in Chromium.
+[OR3 Chat timings and native request counts](history/v9/RESULTS.md) compare the drop-in build to stock Dexie in Chromium. See the [previous run](history/v8/RESULTS.md) for the earlier read optimizations.
 
 ## Defaults
 
@@ -41,7 +41,9 @@ npm run bench:defaults --prefix test/or3
 
 The isolated npm install pins stock Dexie and Playwright Core. The comparison module comes from the freshly built `dist/modern/dexie.mjs`. To exercise the compatibility module, run `OR3_MODULE=../../dist/dexie.mjs npm test --prefix test/or3`. Module paths resolve from this test directory. The runner uses fresh browser profiles with synthetic IndexedDB data and a locally intercepted origin.
 
-The targeted tests include 42 drop-in checks, 513 collection and transaction assertions, 79 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks, 35 automatic default checks and six cross-tab lifecycle checks. The profiler separately counts native requests and verifies completion. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
+The targeted tests include 66 drop-in checks, 513 collection and transaction assertions, 79 read checks, 22 write checks, 15 regressions, 34 resident checks, 83 count, grouping, journal and snapshot checks, 137 paged table checks, 35 automatic default checks and six cross-tab lifecycle checks. Three tests cover the performance threshold and input validation. The profiler separately counts native requests and verifies completion.
+
+After starting a disposable OR3 Chat server as described in the [benchmark instructions](history/v9/RESULTS.md#reproduce), run `OR3_CHAT=/path/to/or3-chat npm run bench:chat --prefix test/or3`. This exits unsuccessfully if any of the 16 medians misses 2×. To check an existing result, run `npm run gate:chat --prefix test/or3 -- history/v9/final.json`. See [the regression report](BUGS.md) for cases that require an independent expected result because stock releases give incorrect answers.
 
 ## Standard tables
 
@@ -53,9 +55,9 @@ Use the usual Dexie API to keep your existing schema. The core changes include t
 - Eligible ordered bulk deletes check the complete stored key sequence in the same write transaction before deleting a range. This protects intervening records, including fractional keys. Sparse lists can incur an extra read.
 - Cursor positions and duplicate tracking belong to each execution. Mixed keys keep their IndexedDB identities. Bulk update errors preserve input positions. Extensions relying on private collection callbacks need compatibility testing.
 
-- Eligible forward primary-key pages read the exact keys in a readonly snapshot, then queue 32-row value reads. Repeated large secondary queries can use 64-row ranges if a probe verifies that only the requested primary keys occur in the interval. The only hint retained across transactions is the index name for a recently large result. Each call reads fresh values.
+- Eligible forward primary-key pages read the exact keys in a readonly snapshot, then queue 32-row value reads. Verified secondary queries use 32-row ranges above 512 matches, otherwise 64. The readonly path allows at most 16 value requests at a time per scan. Wide bounded equality queries can verify the interval on the first read. The only hint retained across transactions is the index name for a recently large result. Each call reads fresh values.
 - Simple indexed filters and equality unions can read a bounded prefix and resume at the first unexamined cursor position. The prefix is limited to the requested size or 8,192 rows. This keeps ties in native order. Cursor algorithms, live subscriptions and explicit transaction filters retain their original paths.
-- Hooked temporary writes can fetch existing values in pages before firing creation or update callbacks. The hook still sees the actual stored value. Each new value is written to the native store. Explicit transactions, custom middleware and duplicate keys retain synchronous per-record lookup ordering for writes.
+- Hooked temporary writes can fetch existing values in pages before firing creation or update callbacks. The hook still sees the actual stored value. A standalone bulkPut of 128 to 4,096 plain records with an updating hook and distinct inline string keys can skip redundant physical writes if every row matches its original stored value after hooks run. The check preserves property order and signed zero. It falls back on changed rows, nested transaction access, unsupported shapes, explicit transactions, auto-generated keys or custom middleware. A native count request keeps callbacks ordered, and the write promise still waits for the transaction. No cross-transaction value cache is used.
 
 ## Resident tables
 

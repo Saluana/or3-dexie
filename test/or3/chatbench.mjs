@@ -102,7 +102,24 @@ try {
           const requests = {};
           const restore = [];
           let phase = 'seed';
+          let builds = 0;
           if (trace) {
+            const { PaletteSourceIndex } =
+              await import('/_nuxt/core/search/command-palette/source-index.ts');
+            const proto = PaletteSourceIndex.prototype;
+            const original = proto.replaceAll;
+            proto.replaceAll = async function (...args) {
+              ++builds;
+              const oldPhase = phase;
+              phase = 'searchIndex';
+              requests.searchIndex ??= {};
+              try {
+                return await original.apply(this, args);
+              } finally {
+                phase = oldPhase;
+              }
+            };
+            restore.push(() => (proto.replaceAll = original));
             for (const [proto, names] of [
               [IDBDatabase.prototype, ['transaction']],
               [
@@ -157,6 +174,7 @@ try {
             phase = 'searchAndSidebar';
             const check = await fixture.run();
             if (
+              (trace && builds !== 1) ||
               check.resources !== threads ||
               check.source.readRows !== threads + seed.messages ||
               check.source.maxRowsPerRead > 1000 ||
@@ -223,11 +241,31 @@ try {
               bulk.some((row, i) => row?.id !== ids[i]) ||
               short.length !== 10 ||
               long.length !== 5000 ||
+              long.some(
+                (row, i) =>
+                  row.thread_id !== 'thread-000000' || row.index !== i,
+              ) ||
+              short.some(
+                (row, i) =>
+                  row.thread_id !== 'thread-000001' || row.index !== i,
+              ) ||
               matches.length !== threads ||
               recent.length !== 51
             )
               throw Error('Read mismatch');
             await measure('bulkPut', () => db.messages.bulkPut(bulk), 2);
+            phase = 'verify';
+            const unchanged = await db.messages.bulkGet(ids);
+            if (
+              unchanged.some(
+                (row, i) =>
+                  row?.id !== ids[i] ||
+                  row.clock !== bulk[i].clock ||
+                  row.data.content !== bulk[i].data.content ||
+                  row.data.result !== bulk[i].data.result,
+              )
+            )
+              throw Error('Invalid rewrite');
             await measure(
               'turn',
               async (i) => {
@@ -331,6 +369,20 @@ try {
       );
       const row = { variant, round, ...result };
       console.log(JSON.stringify(row));
+      if (round === 0) {
+        const { bulkPut, changedBulkPut } = row.requests;
+        assert.equal(bulkPut.transaction, 2);
+        assert.equal(
+          bulkPut.put ?? 0,
+          variant === 'stock' ? 2000 : 0,
+          'Unexpected native rewrites',
+        );
+        assert.equal(
+          changedBulkPut.put,
+          1000,
+          'Changed writes must reach IndexedDB',
+        );
+      }
       if (report.runs.length) assert.equal(row.digest, report.runs[0].digest);
       report.runs.push(row);
       await writeFile(

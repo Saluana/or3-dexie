@@ -234,6 +234,21 @@ function filterIndexRanges(
   return scan(0);
 }
 
+// Sampling a raw row before the predicate lets compact scans continue
+// directly from the last primary key. Large or nested records benefit
+// from splitting the next page into smaller concurrent value requests.
+function compactRow(row: any) {
+  if (!row || Object.getPrototypeOf(row) !== Object.prototype) return false;
+  let remaining = 512;
+  for (const key of Object.keys(row)) {
+    const value = row[key];
+    if (value && typeof value === 'object') return false;
+    remaining -= key.length + (typeof value === 'string' ? value.length : 8);
+    if (remaining < 0) return false;
+  }
+  return true;
+}
+
 export function pageFilter(
   ctx: CollectionContext,
   trans: DBCoreTransaction,
@@ -266,7 +281,8 @@ export function pageFilter(
   const stop = copyKey(reverse ? lower : upper);
   const output = [];
   let count = 0;
-  let size = Math.min(512, limit);
+  let compact = limit === Infinity && !reverse;
+  let size = compact ? 192 : Math.min(512, limit);
   function page(range: DBCoreKeyRange): Promise<number | any[]> {
     return core
       .query({
@@ -280,6 +296,7 @@ export function pageFilter(
         let more = result.length === size;
         let key;
         if (more) {
+          if (compact && !compactRow(result[0])) compact = false;
           key = copyKey(index.extractKey(result[size - 1]));
           if (stop !== undefined && cmp(key, stop) === 0) more = false;
         }
@@ -291,7 +308,7 @@ export function pageFilter(
           }
         }
         if (!more || count === limit) return countOnly ? count : output;
-        size = Math.min(Math.max(size * 2, 16), 512);
+        if (!compact) size = Math.min(Math.max(size * 2, 16), 512);
         return page(
           reverse
             ? createRange(stop, key, lowerOpen, true)

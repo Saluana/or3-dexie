@@ -1,4 +1,11 @@
 import {
+  standalonePuts,
+  watchHandle,
+  unchangedPuts,
+  beforeUpdates,
+  sameBatch,
+} from './unchanged-put';
+import {
   DBCore,
   DBCoreTable,
   DBCoreMutateResponse,
@@ -74,6 +81,17 @@ export const hooksMiddleware: Middleware<DBCore> = {
               req: DBCoreAddRequest | DBCorePutRequest | DBCoreDeleteRequest
             ): Promise<DBCoreMutateResponse> {
               const dxTrans = PSD.trans;
+              // Resolve the transaction-bound table before inspecting caller
+              // input. A schema adapter may read idbtrans.objectStoreNames
+              // during table resolution without issuing any requests.
+              let finishWatch: (() => boolean) | undefined;
+              if (req.type === 'put') {
+                const batch = standalonePuts.get(req);
+                if (batch) {
+                  finishWatch = watchHandle(dxTrans, req);
+                  batch.count = req.values.length;
+                }
+              }
               const keys = req.keys || getEffectiveKeys(primaryKey, req);
               if (!keys) throw new Error('Keys missing');
               // Clone Request and set keys arg
@@ -86,6 +104,7 @@ export const hooksMiddleware: Middleware<DBCore> = {
 
               return getExistingValues(downTable, req, keys).then(
                 (existingValues) => {
+                  let previous: any[] | undefined;
                   const contexts = keys.map((key, i) => {
                     const existingValue = existingValues[i];
                     const ctx = { onerror: null, onsuccess: null };
@@ -116,6 +135,16 @@ export const hooksMiddleware: Middleware<DBCore> = {
                         existingValue,
                         req.values[i]
                       );
+                      if (finishWatch) {
+                        if (Object.keys(objectDiff).length)
+                          previous = undefined;
+                        else if (i === 0)
+                          previous = beforeUpdates(
+                            keys,
+                            existingValues,
+                            primaryKey.keyPath as string
+                          );
+                      }
                       const additionalChanges = updating.fire.call(
                         ctx,
                         objectDiff,
@@ -143,6 +172,14 @@ export const hooksMiddleware: Middleware<DBCore> = {
                     }
                     return ctx;
                   });
+                  if (finishWatch) {
+                    const unchanged =
+                      previous &&
+                      req.type === 'put' &&
+                      sameBatch(previous, req.values);
+                    if (finishWatch() && unchanged && req.type === 'put')
+                      unchangedPuts.add(req);
+                  }
                   return downTable
                     .mutate(req)
                     .then(({ failures, results, numFailures, lastResult }) => {

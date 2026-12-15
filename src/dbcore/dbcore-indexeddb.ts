@@ -1,3 +1,4 @@
+import { hasHandle, unchangedPuts } from '../hooks/unchanged-put';
 import {
   DBCore,
   DBCoreCursor,
@@ -137,8 +138,9 @@ export function createDBCore(
   }
 
   // Split a verified list of consecutive store entries at real key boundaries.
-  // Queue all pages in the current callback so there is no serial round trip
-  // between pages. A position map is needed only for shuffled or missing keys.
+  // Keep up to 16 requests in flight for large readonly scans to bound
+  // outstanding browser work. Write transactions queue the full batch at
+  // once to maintain request order. Only shuffled or missing keys need a map.
   function readVerifiedPages(
     store: IDBObjectStore,
     found: IDBValidKey[],
@@ -151,7 +153,12 @@ export function createDBCore(
     if (!found.length) return resolve(result);
     let pending = Math.ceil(found.length / size);
     const fail = eventRejectHandler(reject);
-    for (let start = 0; start < found.length; start += size) {
+    let next = 0;
+    const windowSize =
+      store.transaction.mode === 'readonly' ? Math.min(16, pending) : pending;
+    function queuePage() {
+      const start = next;
+      next += size;
       const end = Math.min(start + size, found.length);
       const page = IdbKeyRange.bound(found[start], found[end - 1]);
       const read = store.getAll(page, end - start);
@@ -163,8 +170,17 @@ export function createDBCore(
           result[position ? position(found[offset]) : offset] = values[i];
         }
         if (!--pending) resolve(result);
+        else if (next < found.length) {
+          try {
+            queuePage();
+          } catch (error) {
+            next = found.length;
+            reject(error);
+          }
+        }
       };
     }
+    for (let i = 0; i < windowSize; ++i) queuePage();
   }
 
   // Probe and fetch under the same snapshot. In write transactions this
@@ -261,7 +277,7 @@ export function createDBCore(
           resolve,
           reject,
           position,
-          strings ? (sparse ? 64 : 32) : found.length
+          strings ? (sparse && found.length <= 512 ? 64 : 32) : found.length
         );
       } catch (err) {
         reject(err);
@@ -273,7 +289,8 @@ export function createDBCore(
   function createDbCoreTable(tableSchema: DBCoreTableSchema): DBCoreTable {
     const tableName = tableSchema.name;
 
-    function mutate({ trans, type, keys, values, range }) {
+    function mutate(request) {
+      const { trans, type, keys, values, range } = request;
       return new Promise<DBCoreMutateResponse>((resolve, reject) => {
         resolve = wrap(resolve);
         const store = (trans as IDBTransaction).objectStore(tableName);
@@ -296,6 +313,21 @@ export function createDBCore(
             results: [],
             lastResult: undefined,
           });
+
+        if (type === 'put' && unchangedPuts.delete(request)) {
+          // Preserve request ordering, error handling, and the transaction
+          // boundary. The rest of the mutation stack runs as usual.
+          const fence = store.count(keys[0]);
+          fence.onerror = eventRejectHandler(reject);
+          fence.onsuccess = () =>
+            resolve({
+              numFailures: 0,
+              failures: [],
+              results: keys,
+              lastResult: keys[length - 1],
+            });
+          return;
+        }
 
         let req: IDBRequest;
         const reqs: IDBRequest[] = [];
@@ -538,7 +570,15 @@ export function createDBCore(
                   finish(rows);
                 };
               };
-              if (indexed && !largeIndexes.has(index.name)) return direct();
+              // A wide, bounded equality scan can benefit from verified
+              // pages even on its first call. Leave unbounded and small
+              // lookups on the direct path until a large result is observed.
+              const wideEquality =
+                limit >= 4096 &&
+                limit !== Infinity &&
+                range.type === DBCoreRangeType.Equal;
+              if (indexed && !wideEquality && !largeIndexes.has(index.name))
+                return direct();
               // An index may have unrelated store rows between the matches.
               // Bound the probe, then verify the store interval or read the
               // original index. Never substitute primary-key order for index order.
@@ -551,7 +591,9 @@ export function createDBCore(
                 try {
                   const keys = probe.result;
                   const result = new Array(keys.length);
-                  if (primaryPage) {
+                  if (!keys.length) {
+                    finish([]);
+                  } else if (primaryPage) {
                     readVerifiedPages(store, keys, result, finish, reject);
                   } else if (
                     keys.length < 256 ||
@@ -628,7 +670,7 @@ export function createDBCore(
             // key probe and the reads and must issue point reads immediately.
             ((trans as IDBTransaction).mode === 'readonly' ||
               (cache === 'immutable' &&
-                PSD.trans?.idbtrans === trans &&
+                hasHandle(PSD.trans, trans) &&
                 !PSD.trans.explicit &&
                 standardCores.has(PSD.trans.db.core))) &&
             !PSD.subscr &&

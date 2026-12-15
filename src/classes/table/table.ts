@@ -1,3 +1,4 @@
+import { standalonePuts } from '../../hooks/unchanged-put';
 import { BulkError, exceptions } from '../../errors';
 import { Table as ITable } from '../../public/types/table';
 import { TableSchema } from '../../public/types/table-schema';
@@ -684,7 +685,9 @@ export class Table implements ITable<any, IndexableType> {
       options || (keys ? undefined : (keysOrOptions as { allKeys?: boolean }));
     const wantResults = options ? options.allKeys : undefined;
 
-    return batch(this, 'readwrite', objects.length, (trans) => {
+    const standalone = !this._tx && !PSD.trans && !PSD.subscr;
+    const scheduledRows = objects.length;
+    return batch(this, 'readwrite', scheduledRows, (trans) => {
       const { auto, keyPath } = this.schema.primKey;
       if (keyPath && keys)
         throw new exceptions.InvalidArgument(
@@ -695,25 +698,43 @@ export class Table implements ITable<any, IndexableType> {
           'Arguments objects and keys must have the same length'
         );
 
-      const numObjects = objects.length; // Pick length here to allow garbage collection of objects later
-      let objectsToPut =
-        keyPath && auto
-          ? objects.map(workaroundForUndefinedPrimKey(keyPath))
-          : objects;
-
+      const request = {
+        trans,
+        type: 'put' as const,
+        keys: keys as IndexableType[],
+        values: objects,
+        wantResults,
+      };
+      // Even reading array.length can invoke user code via a Proxy.
+      // Defer that access to the guarded hook path for eligible requests.
+      let numObjects: number;
+      let tracked: { count: number } | undefined;
+      if (
+        standalone &&
+        !auto &&
+        typeof keyPath === 'string' &&
+        keyPath &&
+        !keyPath.includes('.') &&
+        !this.schema.yProps &&
+        scheduledRows >= 128 &&
+        scheduledRows <= 4096 &&
+        this.hook.updating.fire !== nop &&
+        standardCores.has(this.db.core)
+      ) {
+        tracked = { count: scheduledRows };
+        standalonePuts.set(request, tracked);
+      } else {
+        numObjects = objects.length;
+      }
+      if (keyPath && auto)
+        request.values = objects.map(workaroundForUndefinedPrimKey(keyPath));
       return this.core
-        .mutate({
-          trans,
-          type: 'put',
-          keys: keys as IndexableType[],
-          values: objectsToPut,
-          wantResults,
-        })
+        .mutate(request)
         .then(({ numFailures, results, lastResult, failures }) => {
           const result = wantResults ? results : lastResult;
           if (numFailures === 0) return result;
           throw new BulkError(
-            `${this.name}.bulkPut(): ${numFailures} of ${numObjects} operations failed`,
+            `${this.name}.bulkPut(): ${numFailures} of ${tracked ? tracked.count : numObjects} operations failed`,
             failures
           );
         });

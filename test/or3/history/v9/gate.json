@@ -1,0 +1,154 @@
+{
+  "pass": false,
+  "passed": 4,
+  "total": 16,
+  "target": 2,
+  "rounds": 6,
+  "chromium": "156.0.8078.79",
+  "metrics": [
+    {
+      "key": "recent",
+      "stockMs": 2.969999999925494,
+      "forkMs": 0.8899999999441206,
+      "ratio": 3.3370786518112,
+      "fasterPairs": 6,
+      "doubleSpeedPairs": 6,
+      "pass": true
+    },
+    {
+      "key": "filter",
+      "stockMs": 20.566666666728757,
+      "forkMs": 8.566666666573536,
+      "ratio": 2.400778210150079,
+      "fasterPairs": 6,
+      "doubleSpeedPairs": 5,
+      "pass": true
+    },
+    {
+      "key": "sidebar",
+      "stockMs": 15.699999999720603,
+      "forkMs": 15.950000000186265,
+      "ratio": 0.9843260187797654,
+      "fasterPairs": 3,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "family",
+      "stockMs": 2.8999999999068677,
+      "forkMs": 3.6000000000931323,
+      "ratio": 0.8055555555088457,
+      "fasterPairs": 3,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "short",
+      "stockMs": 0.5300000000279397,
+      "forkMs": 0.7549999999813735,
+      "ratio": 0.7019867550212122,
+      "fasterPairs": 2,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "long",
+      "stockMs": 197.29999999981374,
+      "forkMs": 180.47500000009313,
+      "ratio": 1.0932262086145557,
+      "fasterPairs": 3,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "bulkGet",
+      "stockMs": 36.88333333330229,
+      "forkMs": 26.01666666660458,
+      "ratio": 1.4176809737369753,
+      "fasterPairs": 4,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "searchSource",
+      "stockMs": 729.3999999999069,
+      "forkMs": 518.7499999995343,
+      "ratio": 1.406072289157709,
+      "fasterPairs": 5,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "searchIndex",
+      "stockMs": 329.1999999997206,
+      "forkMs": 374.25,
+      "ratio": 0.8796259185029275,
+      "fasterPairs": 3,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "refresh",
+      "stockMs": 417.95000000018626,
+      "forkMs": 198.14999999990687,
+      "ratio": 2.109260661117248,
+      "fasterPairs": 5,
+      "doubleSpeedPairs": 3,
+      "pass": true
+    },
+    {
+      "key": "refreshAgain",
+      "stockMs": 240.79999999981374,
+      "forkMs": 169.14999999990687,
+      "ratio": 1.4235885308894254,
+      "fasterPairs": 5,
+      "doubleSpeedPairs": 1,
+      "pass": false
+    },
+    {
+      "key": "attachmentScan",
+      "stockMs": 515,
+      "forkMs": 382.45000000018626,
+      "ratio": 1.346581252450645,
+      "fasterPairs": 6,
+      "doubleSpeedPairs": 2,
+      "pass": false
+    },
+    {
+      "key": "turn",
+      "stockMs": 7.1749999999883585,
+      "forkMs": 5.900000000023283,
+      "ratio": 1.216101694908482,
+      "fasterPairs": 4,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "changedBulkPut",
+      "stockMs": 250.5,
+      "forkMs": 230.29999999981374,
+      "ratio": 1.0877116804177274,
+      "fasterPairs": 4,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    },
+    {
+      "key": "bulkPut",
+      "stockMs": 284.60000000009313,
+      "forkMs": 64.55000000004657,
+      "ratio": 4.408985282724831,
+      "fasterPairs": 6,
+      "doubleSpeedPairs": 6,
+      "pass": true
+    },
+    {
+      "key": "seed",
+      "stockMs": 2916.3499999996275,
+      "forkMs": 2778.5500000002794,
+      "ratio": 1.0495942128085995,
+      "fasterPairs": 6,
+      "doubleSpeedPairs": 0,
+      "pass": false
+    }
+  ]
+}

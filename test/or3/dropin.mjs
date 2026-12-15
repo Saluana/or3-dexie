@@ -255,6 +255,269 @@ export default async function dropin(Stock, Fork) {
   } finally {
     Object.assign(proto, originals);
   }
+  // Exercise the same standalone bulkPut with history hooks as OR3 Chat.
+  {
+    const t = db.messages;
+    const originalPut = proto.put;
+    // OR3 resolves legacy and physical store names via the transaction.
+    const table = db.Transaction.prototype.table;
+    const originalTable = Object.getOwnPropertyDescriptor(
+      db.Transaction.prototype,
+      'table',
+    );
+    db.Transaction.prototype.table = function (name) {
+      return table.call(
+        this,
+        this.idbtrans.objectStoreNames.contains(name) ? name : 'messages',
+      );
+    };
+    let writes = 0;
+    let hook;
+    const calls = [];
+    const after = [];
+    function updating(diff, key, old, tx) {
+      calls.push(key);
+      this.onsuccess = (row) => after.push(row.id);
+      return hook?.(diff, key, old, tx);
+    }
+    t.hook('updating', updating);
+    proto.put = function (...args) {
+      writes++;
+      return originalPut.apply(this, args);
+    };
+    try {
+      const again = await t.bulkGet(keys);
+      equal(await t.bulkPut(again, { allKeys: true }), keys, 'unchanged keys');
+      equal(
+        [writes, calls, after],
+        [0, keys, keys],
+        'unchanged hook and success order',
+      );
+      equal(await t.bulkPut(again), keys.at(-1), 'unchanged last key');
+      equal(writes, 0, 'no redundant native writes');
+      hook = (_, key, old, tx) => {
+        if (key === keys[0]) tx.idbtrans.objectStore('messages').delete(key);
+      };
+      await t.bulkPut(again);
+      equal(writes, keys.length, 'native transaction access falls back');
+      equal(await t.get(keys[0]), again[0], 'write follows raw hook delete');
+      // A caller-controlled length getter can observe the implicit
+      // transaction before key extraction. If it does, preimages are unsafe.
+      let captured;
+      const observed = new Proxy(again, {
+        get(target, key, receiver) {
+          if (key === 'length' && Fork.currentTransaction)
+            captured ??= Fork.currentTransaction.idbtrans;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      hook = (_, key) => {
+        if (key === keys[0]) captured.objectStore('messages').delete(key);
+      };
+      await t.bulkPut(observed);
+      equal(await t.get(keys[0]), again[0], 'native handle captured by input');
+      // Updating hooks may enqueue another Dexie write in the same tx.
+      hook = (_, key, old, tx) => {
+        if (key === keys[1]) tx.table('messages').delete(key);
+      };
+      await t.bulkPut(again);
+      equal(
+        await t.get(keys[1]),
+        again[1],
+        'outer put follows nested Dexie delete',
+      );
+      hook = undefined;
+      const accessors = structuredClone(again);
+      let reads = 0;
+      Object.defineProperty(accessors[2].data, 'text', {
+        get() {
+          ++reads;
+          return again[2].data.text;
+        },
+        enumerable: true,
+      });
+      writes = 0;
+      await t.bulkPut(accessors);
+      equal(
+        [writes, reads],
+        [again.length, 2],
+        'native write invokes accessor after hook diff',
+      );
+      // Structured clone must still reject a Proxy with data properties.
+      const invalid = structuredClone(again);
+      invalid[0] = new Proxy(invalid[0], {});
+      equal(
+        await t.bulkPut(invalid).catch((e) => e.name),
+        'DataCloneError',
+        'reject non-cloneable input',
+      );
+      const abort = proto.count;
+      let fence = false;
+      try {
+        proto.count = function (...args) {
+          const request = abort.apply(this, args);
+          if (this.name === 'messages')
+            request.addEventListener('success', () => {
+              fence = true;
+              request.transaction.abort();
+            });
+          return request;
+        };
+        const status = await Promise.allSettled([t.bulkPut(again)]);
+        equal(
+          [fence, status[0].status],
+          [true, 'rejected'],
+          'reject on commit abort after request success',
+        );
+      } finally {
+        proto.count = abort;
+      }
+      hook = (_, key) =>
+        key === keys[3] ? { 'data.text': 'changed by hook' } : undefined;
+      await t.bulkPut(again);
+      equal(
+        (await t.get(keys[3])).data.text,
+        'changed by hook',
+        'hook patch persisted',
+      );
+      hook = undefined;
+      const original = await t.bulkGet(keys);
+      const edited = structuredClone(original);
+      hook = (_, key, old) => {
+        if (key === keys[1]) old.data.text = edited[1].data.text = 'late edit';
+      };
+      await t.bulkPut(edited);
+      equal(
+        (await t.get(keys[1])).data.text,
+        'late edit',
+        'edits to old and new objects',
+      );
+      hook = undefined;
+      const reordered = structuredClone(edited);
+      const { id: firstId, ...rest } = reordered[0];
+      reordered[0] = { ...rest, id: firstId };
+      await t.bulkPut(reordered);
+      equal(
+        Object.keys(await t.get(firstId)),
+        Object.keys(reordered[0]),
+        'preserve property order',
+      );
+      const signed = structuredClone(reordered);
+      signed[0].index = -0;
+      await t.bulkPut(signed);
+      equal(
+        Object.is((await t.get(firstId)).index, -0),
+        true,
+        'persist signed zero',
+      );
+      const aliased = structuredClone(signed);
+      aliased[0].one = { n: 3 };
+      aliased[0].two = { n: 3 };
+      await t.bulkPut(aliased);
+      aliased[0].two = aliased[0].one;
+      await t.bulkPut(aliased);
+      const saved = await t.get(firstId);
+      equal(saved.one === saved.two, true, 'persist shared references');
+      const dupes = [...aliased, aliased[0]];
+      writes = 0;
+      await t.bulkPut(dupes);
+      equal(writes, dupes.length, 'duplicates use native writes');
+      await t.bulkPut(rows);
+      writes = 0;
+      await db.transaction('rw', t, () => t.bulkPut(rows));
+      equal(writes, rows.length, 'explicit scope retains native puts');
+      hook = (_, key) => {
+        if (key === id(17)) throw Error('stop');
+      };
+      equal(
+        await t.bulkPut(rows).catch((e) => e.message),
+        'stop',
+        'throwing hook rejects unchanged writes',
+      );
+    } finally {
+      t.hook.updating.unsubscribe(updating);
+      proto.put = originalPut;
+      if (originalTable)
+        Object.defineProperty(db.Transaction.prototype, 'table', originalTable);
+      else delete db.Transaction.prototype.table;
+    }
+  }
+  const large = new Fork('dropin-large');
+  large.version(1).stores(schema);
+  try {
+    const many = Array.from({ length: 1057 }, (_, i) => ({
+      ...rows[0],
+      id: id(i),
+      index: 1056 - i,
+    }));
+    await large.messages.bulkAdd(many);
+    const byIndex = () =>
+      large.messages.orderBy('[thread_id+index+order_key+id]').toArray();
+    const ordered = [...many].reverse();
+    equal(await byIndex(), ordered, 'larger index initial read');
+    const original = proto.getAll;
+    let pending = 0,
+      peak = 0;
+    try {
+      proto.getAll = function (...args) {
+        const req = original.apply(this, args);
+        ++pending;
+        peak = Math.max(peak, pending);
+        req.addEventListener('success', () => --pending);
+        return req;
+      };
+      equal(await byIndex(), ordered, 'large secondary pages keep index order');
+      equal(
+        await large.messages.bulkGet(ordered.map((r) => r.id)),
+        ordered,
+        'large bulkGet pages keep input order',
+      );
+      equal([peak, pending], [16, 0], 'bounded readonly requests');
+    } finally {
+      proto.getAll = original;
+    }
+    let intercepted = 0;
+    large.close();
+    large.use({
+      stack: 'dbcore',
+      name: 'test-observer',
+      create(down) {
+        return {
+          ...down,
+          table(name) {
+            const table = down.table(name);
+            return {
+              ...table,
+              mutate(req) {
+                ++intercepted;
+                return table.mutate(req);
+              },
+            };
+          },
+        };
+      },
+    });
+    await large.open();
+    large.messages.hook('updating', function () {});
+    let writes = 0;
+    const put = proto.put;
+    try {
+      proto.put = function (...args) {
+        ++writes;
+        return put.apply(this, args);
+      };
+      await large.messages.bulkPut(many);
+      equal(
+        [intercepted, writes],
+        [1, many.length],
+        'custom middleware retains physical writes',
+      );
+    } finally {
+      proto.put = put;
+    }
+  } finally {
+    await large.delete();
+  }
   // A raw write between two Dexie calls must stay between them.
   const native = db.backendDB();
   const first = db.messages.get(id(0));
